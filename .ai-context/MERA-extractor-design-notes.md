@@ -13,6 +13,9 @@ Stage history in one line each:
 | 6 | Per-request worker pool for `/extract` | **superseded by 7** |
 | 7 | Global subprocess concurrency cap in `internal/mxcli` | landed, race-tested |
 | 8 | Real change detection via `mx diff` | **landed**, verified end to end against the real repo — see `MERA-stage8.md` |
+| 9 | Hosting, authentication, admin endpoints | in progress — see `MERA-stage9.md` |
+
+> **Correction, logged 2026-12-06.** `/describe` (stage 1–4) and `/clone` (stage 5) were **removed in stage 9**, together with `gitops.Clone`, which only `/clone` called. Why: MERA only ever calls `POST /extract` and `GET /health`; the other two were development leftovers and the riskiest endpoints to expose once the extractor becomes reachable from the internet. An endpoint nobody calls cannot be tested by real use, and one behind a key is still one key leak away from being a free git-clone service (`MERA-stage9.md` Phase 1). `mxcli.Describe` stays; `/extract` uses it. The service now serves only `GET /health` and `POST /extract`.
 
 ---
 
@@ -323,7 +326,7 @@ Recording these so they read as decisions rather than oversights:
 
 ## 7. Still open
 
-1. **`/clone`'s workDir is never reaped.** Unlike `/extract` (whose whole lifecycle fits in one request, so `defer gitops.Cleanup` is correct), a standalone `/clone` deliberately outlives its request so the caller can use the checkout — and nothing currently cleans it up. It sits on disk until the container restarts. Fine for local testing; must be solved before this runs unattended. This is exactly what the leased-workspace TTL in manual §1.8 exists for. `CloneBoth` inherits the same exposure the moment anything calls it outside a single request.
+1. ~~**`/clone`'s workDir is never reaped.**~~ **Closed 2026-12-06:** first by the workspace janitor (which reclaims an idle clone dir after `MERA_WORKSPACE_TTL`), then for good when `/clone` was removed in stage 9. The janitor stays as the backstop for a killed `/extract`. Original text: Unlike `/extract` (whose whole lifecycle fits in one request, so `defer gitops.Cleanup` is correct), a standalone `/clone` deliberately outlives its request so the caller can use the checkout — and nothing currently cleans it up. It sits on disk until the container restarts. Fine for local testing; must be solved before this runs unattended. This is exactly what the leased-workspace TTL in manual §1.8 exists for. `CloneBoth` inherits the same exposure the moment anything calls it outside a single request.
 
 2. **`/health` queues behind the semaphore.** It calls `mxcli.Version`, which funnels through the same gated `run()`, so under a fully-loaded extraction a health check can queue rather than returning instantly. Arguably correct backpressure — but if a deployment platform's liveness probe has a tight timeout this needs a decision. Options: a check that doesn't call `mxcli` at all, or exempt `Version` from the semaphore.
 

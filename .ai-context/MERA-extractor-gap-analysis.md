@@ -82,6 +82,8 @@ Two endpoints make an unauthenticated service worse than merely open:
 | `POST /describe` (`internal/api/describe.go:12`) | Takes a caller-supplied **server-side `mprPath`**. Reads any file the process can reach, through `mxcli`. |
 | `POST /clone` (`internal/api/clone.go:12`) | Takes a caller-supplied **remote URL and credential**. Fetches from any host the container can reach, and writes the supplied secret to a file on disk. |
 
+> **Correction, logged 2026-12-06.** Both endpoints in this table were **removed in stage 9** (`MERA-stage9.md` Phase 1), as was `gitops.Clone`. MERA only ever calls `POST /extract` and `GET /health`; the other two were development leftovers and the riskiest endpoints to expose once the extractor becomes reachable from the internet. An endpoint nobody calls cannot be tested by real use, and one behind a key is still one key leak away from being a free git-clone service (`MERA-stage9.md` Phase 1). Only `POST /extract` and `GET /health` remain; authentication follows in stage 9 Phase 2. Line references into `clone.go` elsewhere in this report predate the removal.
+
 `POST /extract` is less sharp — it needs a valid repo and a valid PAT — but it is still an unauthenticated way to make the box clone a multi-gigabyte repository, with no size cap (§5.3 below).
 
 Today this is mitigated only by the deployment being a laptop. Note the asymmetry that shows the awareness exists: `docker-compose.debug.yml:36` binds delve to `127.0.0.1` *because* a delve client can execute arbitrary code — while `docker-compose.yml:25` publishes the app itself as `"8081:8080"`, all interfaces.

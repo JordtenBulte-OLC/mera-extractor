@@ -5,8 +5,8 @@
 // up with the debris of crashed or killed requests.
 //
 // ▶ Why a package of its own, and not just a couple of helpers in gitops:
-// gitops.CloneBoth / gitops.Clone are stateless — they take a root, make a
-// "clone-*" dir under it, and hand it back. Keeping the root from growing
+// gitops.CloneBoth is stateless — it takes a root, makes a
+// "clone-both-*" dir under it, and hands it back. Keeping the root from growing
 // without bound is a separate, stateful concern (a background goroutine, an
 // in-memory set of live dirs, an instance identity) that has no business
 // living inside the clone functions. gitops is left untouched: it still
@@ -57,8 +57,10 @@ const (
 	heartbeatFile = ".heartbeat"
 
 	// workspaceNamePrefix is what gitops names its dirs: CloneBoth uses
-	// os.MkdirTemp(root, "clone-both-*"), Clone uses "clone-*". Both share
-	// this prefix and nothing else under an instance dir does.
+	// os.MkdirTemp(root, "clone-both-*"). The single-commit gitops.Clone
+	// (removed in stage 9 with the /clone endpoint) used "clone-*"; the
+	// shorter prefix is kept so leftovers from an older build on the same
+	// volume are still reclaimed. Nothing else under an instance dir uses it.
 	workspaceNamePrefix = "clone-"
 )
 
@@ -160,8 +162,8 @@ func New(root string, opts ...Option) (*Manager, error) {
 	return m, nil
 }
 
-// Dir is the directory to hand to gitops.CloneBoth / gitops.Clone as their
-// work root. Everything they create lands under it.
+// Dir is the directory to hand to gitops.CloneBoth as its work root.
+// Everything it creates lands under it.
 func (m *Manager) Dir() string { return m.dir }
 
 // Describe is a one-line summary for the startup log.

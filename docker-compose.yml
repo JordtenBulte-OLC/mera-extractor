@@ -48,9 +48,9 @@ services:
 
       # How long a clone workspace may sit idle before the workspace janitor
       # reclaims it. Default 30m. /extract cleans up its own workspace long
-      # before this; the TTL is the backstop for a killed request and the
-      # only reaper for a standalone /clone. Raise it if you drive /clone
-      # interactively and need the checkout to live longer between calls.
+      # before this; the TTL is the backstop for a request that was killed
+      # before its own cleanup ran. (It was also the only reaper for the
+      # standalone /clone endpoint until that was removed in stage 9.)
       # MERA_WORKSPACE_TTL: "30m"
 
       # Deadline for /extract's clone step (fetch + both model checkouts +
@@ -69,11 +69,10 @@ services:
       # so it survives a restart, can be inspected when a clone misbehaves,
       # and can be dropped with `docker compose down -v` when it grows.
       #
-      # /extract cleans up after itself; a standalone /clone deliberately does
-      # not (see the leased-workspace item in MERA-session-status.md §3). Both
-      # now land under a per-instance subdir that the workspace janitor
-      # sweeps: anything idle past MERA_WORKSPACE_TTL is reclaimed, so this
-      # volume no longer grows without bound. `docker compose down -v` still
+      # /extract cleans up after itself. Its clones land under a per-instance
+      # subdir that the workspace janitor sweeps, so a killed request's
+      # leftovers are reclaimed once idle past MERA_WORKSPACE_TTL and this
+      # volume does not grow without bound. `docker compose down -v` still
       # drops it wholesale.
       - mera-work:/work
       - ./logs:/var/log/mera-extractor

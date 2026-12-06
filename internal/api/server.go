@@ -32,8 +32,6 @@ func NewServer(workRoot, mxRoot string) *Server {
 func (s *Server) Routes() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /health", s.handleHealth)
-	mux.HandleFunc("POST /describe", s.handleDescribe)
-	mux.HandleFunc("POST /clone", s.handleClone)
 	mux.HandleFunc("POST /extract", s.handleExtract)
 	return withAccessLog(mux)
 }

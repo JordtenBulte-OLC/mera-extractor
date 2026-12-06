@@ -14,78 +14,11 @@ import (
 	"time"
 )
 
-type CloneRequest struct {
-	RepoURL  string
-	Username string // "pat" for Mendix Team Server
-	Pat      string
-	Sha      string
-}
-
-type CloneResult struct {
-	WorkDir string `json:"workDir"` // caller is responsible for Cleanup(WorkDir) when done
-	MprPath string `json:"mprPath"` // the .mpr file actually found in the checkout
-}
-
-// Clone fetches a single commit into a fresh directory under workRoot and
-// returns the path to it, plus whichever .mpr file it found there.
+// Cleanup removes everything CloneBoth created. Call it once you're done
+// reading from WorkDir — via `defer` when the whole lifecycle fits in one
+// request, as it does for /extract.
 //
-// workRoot is passed in, not hardcoded, so the same code works whether
-// it's running via `go run .` locally (workRoot = os.TempDir()) or inside
-// the container (workRoot = "/work", set via WORKDIR in the Dockerfile).
-func Clone(ctx context.Context, workRoot string, req CloneRequest) (CloneResult, error) {
-	if err := validateSha("sha", req.Sha); err != nil {
-		return CloneResult{}, err
-	}
-
-	workDir, err := os.MkdirTemp(workRoot, "clone-*")
-	if err != nil {
-		return CloneResult{}, fmt.Errorf("create workdir under %q: %w", workRoot, err)
-	}
-
-	// §1.7 in the manual: the PAT lives in a credential helper file on
-	// disk, never in the clone URL — a URL-embedded credential ends up in
-	// .git/config, in process listings, and in error messages.
-	helperPath, err := writeCredentialHelper(workDir, req.RepoURL, req.Username, req.Pat)
-	if err != nil {
-		os.RemoveAll(workDir)
-		return CloneResult{}, err
-	}
-	if helperPath != "" {
-		defer os.Remove(helperPath) // wipe it the moment git no longer needs it
-	}
-
-	ctx, cancel := context.WithTimeout(ctx, 120*time.Second)
-	defer cancel()
-
-	steps := [][]string{
-		{"init"},
-		{"remote", "add", "origin", req.RepoURL},
-		{"fetch", "--filter=blob:none", "--no-tags", "origin", req.Sha},
-		{"checkout", req.Sha},
-	}
-	for _, args := range steps {
-		if err := runGit(ctx, workDir, helperPath, args...); err != nil {
-			os.RemoveAll(workDir)
-			return CloneResult{}, redact(err, req.Pat)
-		}
-	}
-
-	mprPath, err := FindMpr(workDir)
-	if err != nil {
-		os.RemoveAll(workDir)
-		return CloneResult{}, err
-	}
-
-	return CloneResult{WorkDir: workDir, MprPath: mprPath}, nil
-}
-
-// Cleanup removes everything Clone created. Call it once you're done
-// reading from WorkDir — via `defer` if the whole lifecycle fits in one
-// request (that's what /extract does), or explicitly later if the caller
-// needs the checkout to outlive a single call (that's the leased-workspace
-// idea in manual §1.8 — not built yet, this is the seed of it).
-//
-// This is also correct for CloneBoth: the bare repo, its worktrees, and the
+// The bare repo, its worktrees, and the
 // .git/worktrees administrative entries that link them all live under the
 // same WorkDir, so one recursive remove takes the lot. No `git worktree
 // prune` is needed — there is nothing left behind to prune against.

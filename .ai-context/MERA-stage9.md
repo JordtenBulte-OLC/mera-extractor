@@ -46,29 +46,49 @@ tested by real use, and an unused endpoint behind a key is still one key-leak
 away from being a free git-clone service on your machine.
 
 ### Build
-- [ ] Delete `internal/api/clone.go` and `internal/api/describe.go`, and their
+- [x] Delete `internal/api/clone.go` and `internal/api/describe.go`, and their
       two routes in `Server.Routes()`.
-- [ ] Remove whatever becomes dead code after that. Do not guess: run
+- [x] Remove whatever becomes dead code after that. Do not guess: run
       `go vet ./...` and `deadcode ./...` (`golang.org/x/tools/cmd/deadcode`)
       and only delete what they report. In particular, check whether
       `internal/mxcli/describe.go` and the `Deps` fields are still used by
       `/extract` before touching them.
-- [ ] Workspace janitor: **keep it.** Its comment says it is "the only reaper
+      *Done 2026-12-06:* deadcode before vs. after differed by exactly one
+      line, `gitops.Clone`; it was deleted with `CloneRequest`/`CloneResult`,
+      which only it used. `mxcli.Describe` and every `Deps` field are still
+      reached from `/extract` and stay. The six pre-existing deadcode reports
+      (`mx.Analyze` and its two parsers, three `workspace.With*` options) are
+      unrelated and untouched.
+- [x] Workspace janitor: **keep it.** Its comment says it is "the only reaper
       for a standalone /clone" — that reason goes away, but it is still the
       backstop for a killed `/extract`. Update the comment in
       `docker-compose.yml` and in `workspace` so it no longer mentions `/clone`.
-- [ ] Docs: `/clone` and `/describe` are referenced in
+      *Done:* the `"clone-"` prefix the janitor matches is kept on purpose: it
+      still covers `clone-both-*` and also reaps an old `clone-*` dir left on
+      the volume by a pre-stage-9 build.
+- [x] Docs: `/clone` and `/describe` are referenced in
       `MERA-implementation-manual.md`, `MERA-redesign-architecture.md`,
       `MERA-extractor-design-notes.md`, `MERA-extractor-gap-analysis.md`,
       `MERA-session-status.md`, `MERA-stage8.md`. Do not erase them; add a
       dated "Correction, logged 2026-12-…: removed in stage 9, because …" note
       where they are described.
+      *Done:* notes added to the design notes (stage table and §7 item 1),
+      the gap analysis (§3 endpoint table) and session status. Checked and
+      **not** needing a note: the manual, the architecture doc and
+      `MERA-stage8.md` never described these two endpoints. Their
+      `/describe` mentions are the planned `/workspaces/{id}/describe`, a
+      different endpoint.
 
 ### Verify
-- [ ] `go test ./...` green.
-- [ ] `curl -i -X POST localhost:8081/clone` and `/describe` → `404`.
-- [ ] One real `/extract` against the 11.13.0 test app still returns the same
+- [x] `go test ./...` green. (2026-12-06, plus `go vet ./...` clean.)
+- [x] `curl -i -X POST localhost:8081/clone` and `/describe` → `404`.
+      (2026-12-06, against the rebuilt container. The old build would have
+      answered the same `{}` body with `502` and `200`.)
+- [x] One real `/extract` against the 11.13.0 test app still returns the same
       ChangeUnits as before the change (compare against a captured response).
+      (2026-12-06: pair `13677c2 → c340a97`, captured from the old container
+      before the change and again from the rebuilt one: **byte-identical**,
+      4 units, all named, 0 warnings, ~31 s each.)
 
 ---
 
