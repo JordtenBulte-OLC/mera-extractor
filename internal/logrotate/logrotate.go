@@ -222,3 +222,46 @@ func parseIterator(mid string) (int, bool) {
 	}
 	return n, true
 }
+
+// Dir is the directory the rotated files live in.
+func (w *Writer) Dir() string { return w.dir }
+
+// Owns reports whether name is exactly the name of a file this Writer
+// produces (any date, any iterator). It is the allow-list /admin/logs uses
+// before opening anything.
+//
+// ▶ Why a round trip and not a pattern: name is parsed into a date and an
+// iterator, and is accepted only if nameFor renders those back into the very
+// same string. So the rule is nameFor itself, never restated, and anything
+// non-canonical fails: a path separator, "..", a "+1" or "01" iterator
+// (which strconv.Atoi would accept), a date like 2026-13-40.
+func (w *Writer) Owns(name string) bool {
+	prefix := w.stem + "-"
+	if !strings.HasPrefix(name, prefix) || !strings.HasSuffix(name, w.ext) {
+		return false
+	}
+	rest := name[len(prefix) : len(name)-len(w.ext)]
+	if len(rest) < len(dateLayout) {
+		return false
+	}
+	date := rest[:len(dateLayout)]
+	if _, err := time.Parse(dateLayout, date); err != nil {
+		return false
+	}
+	seq, ok := parseIterator(rest[len(dateLayout):])
+	if !ok {
+		return false
+	}
+	return w.nameFor(date, seq) == name
+}
+
+// Current is the name of the file being written now, or "" before the first
+// write of this process.
+func (w *Writer) Current() string {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.file == nil {
+		return ""
+	}
+	return w.nameFor(w.curDate, w.curSeq)
+}

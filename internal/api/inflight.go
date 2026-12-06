@@ -5,16 +5,19 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"log"
 	"net/http"
 	"runtime/debug"
 	"sync"
+	"time"
 )
 
 // extractFlights collapses identical /extract requests that are in flight at
-// the same time: the second caller waits for the first one's run instead of
-// starting its own clone and mx pipeline.
+// the same time: the second job points at the first one's run instead of
+// starting its own clone and mx pipeline. Jobs (jobs.go) are handles onto
+// flights; a flight's waiters are the live jobs pointing at it.
 //
 // ▶ Why: a caller that times out and retries while the first attempt is
 // still running doubles the load on the exact resource that made it slow.
@@ -32,10 +35,13 @@ type extractFlights struct {
 // extractFlight is one shared run. out is written once, before done closes,
 // and only read after it.
 type extractFlight struct {
-	leaderRID string
-	stages    *stageTimer
-	done      chan struct{}
-	out       extractOutcome
+	leaderRID  string
+	now        func() time.Time // the Server's clock, so job expiry can be tested
+	stages     *stageTimer
+	started    time.Time
+	done       chan struct{}
+	out        extractOutcome
+	finishedAt time.Time // written once, before done closes
 
 	waiters int // guarded by extractFlights.mu
 	cancel  context.CancelFunc
@@ -45,15 +51,16 @@ type extractFlight struct {
 // ResponseWriter, so that every caller sharing it can write its own copy.
 type extractOutcome struct {
 	status int   // HTTP status when err != nil
-	err    error // nil means resp is a 200
+	err    error // nil means success
 	resp   extractResponse
-	fields []any // annotate key/value pairs for each caller's "←" line
+	// naive is set instead of resp by the units/modules escape hatch, whose
+	// response has the pre-Stage-8 shape.
+	naive  *legacyExtractResponse
+	fields []any // key/value pairs for the run's "extract done" log line
 }
 
-// statusClientClosedRequest is nginx's convention for "the caller hung up
-// before we answered". Nobody receives the response. It exists so the "←"
-// line says what happened instead of a status that looks like our fault.
-const statusClientClosedRequest = 499
+// errAtCapacity: starting another run would exceed MERA_MAX_JOBS.
+var errAtCapacity = errors.New("too many extractions running")
 
 // extractKey identifies requests that may share one run.
 //
@@ -71,60 +78,83 @@ func extractKey(req extractRequest) string {
 	return hex.EncodeToString(h.Sum(nil))
 }
 
-// join registers the caller on the run for key, starting fn if no run is in
+// join registers a waiter on the run for key, starting fn if no run is in
 // flight, and reports whether it found one already going. Every join must be
-// followed by exactly one wait. Joining and waiting are separate steps so the
-// caller can log "joined" the moment it happens. A shared run can take
-// minutes, and until it finishes the log is the only way to see two requests
-// sharing one clone.
+// matched by exactly one leave, or by the run finishing.
 //
-// The run's context is NOT any one caller's request context. It is
-// cancelled only when every caller waiting on it has gone.
+// max caps how many runs may be in flight at once (0 = no cap). Joining a
+// run that is already going is always allowed: it costs nothing. Only
+// starting a new one can fail, with errAtCapacity.
 //
-// ▶ Why: with the first caller's context, the first caller hanging up would
-// cancel the run under everyone who joined later, and they would all fail
-// for a reason that has nothing to do with them. Cancelling when the LAST
-// waiter leaves keeps the old single-caller behaviour exactly: a caller that
-// gives up still stops the git and mx subprocesses it caused.
-func (fs *extractFlights) join(rid, key string, fn func(ctx context.Context, stages *stageTimer) extractOutcome) (fl *extractFlight, joined bool) {
+// The run's context is NOT any one request's context. It is cancelled only
+// when every waiter has left (see leave).
+//
+// ▶ Why: since stage 9 Phase 3 the POST that starts a run returns at once
+// with 202, so no request context lives as long as the run. Before that the
+// rule was "cancelled when the last waiting HTTP caller hangs up"; it is now
+// "cancelled when the last job pointing at it is abandoned" (jobs.go).
+func (fs *extractFlights) join(rid, key string, max int, now func() time.Time, fn func(ctx context.Context, stages *stageTimer) extractOutcome) (fl *extractFlight, joined bool, err error) {
 	fs.mu.Lock()
+	defer fs.mu.Unlock()
 	if fs.m == nil {
 		fs.m = map[string]*extractFlight{}
 	}
 	fl, joined = fs.m[key]
 	if !joined {
+		if max > 0 && len(fs.m) >= max {
+			return nil, false, errAtCapacity
+		}
 		runCtx, cancel := context.WithCancel(context.Background())
-		fl = &extractFlight{leaderRID: rid, stages: &stageTimer{}, done: make(chan struct{}), cancel: cancel}
+		fl = &extractFlight{leaderRID: rid, now: now, stages: &stageTimer{}, started: now(),
+			done: make(chan struct{}), cancel: cancel}
 		fs.m[key] = fl
 		go fs.run(runCtx, key, fl, fn)
 	}
 	fl.waiters++
-	fs.mu.Unlock()
-	return fl, joined
+	return fl, joined, nil
 }
 
-// wait blocks until fl's run finishes or ctx is done, whichever is first.
-func (fs *extractFlights) wait(ctx context.Context, key string, fl *extractFlight) (extractOutcome, error) {
+// running is how many runs are in flight now.
+func (fs *extractFlights) running() int {
+	fs.mu.Lock()
+	defer fs.mu.Unlock()
+	return len(fs.m)
+}
+
+// leave removes one waiter from fl. When the last one leaves a run that has
+// not finished, the run is cancelled: that stops the git and mx subprocesses
+// nobody is waiting for any more.
+func (fs *extractFlights) leave(key string, fl *extractFlight) {
+	fs.mu.Lock()
+	defer fs.mu.Unlock()
+	fl.waiters--
+	if fl.waiters > 0 {
+		return
+	}
 	select {
 	case <-fl.done:
-		return fl.out, nil
-	case <-ctx.Done():
-		fs.mu.Lock()
-		fl.waiters--
-		if fl.waiters == 0 {
-			// Unregister now, not when the run winds down: a caller arriving
-			// in between must start a fresh run, not join a cancelled one.
-			fs.forgetLocked(key, fl)
-			fl.cancel()
-		}
-		fs.mu.Unlock()
-		return extractOutcome{}, ctx.Err()
+		return
+	default:
 	}
+	// Unregister now, not when the run winds down: a request arriving in
+	// between must start a fresh run, not join a cancelled one. It also
+	// frees the run's MERA_MAX_JOBS slot at once.
+	fs.forgetLocked(key, fl)
+	fl.cancel()
 }
 
 func (fs *extractFlights) run(ctx context.Context, key string, fl *extractFlight, fn func(context.Context, *stageTimer) extractOutcome) {
 	defer close(fl.done)
 	defer fl.cancel()
+	// Logged here, once per run, before done closes: no request is waiting
+	// to carry these facts on its "←" line any more. Deferred after cancel so
+	// it runs before it (ctx.Err() then means "abandoned", not "finished").
+	// Declared before the recover below, so it runs after it and a panicked
+	// run is logged too.
+	defer func() {
+		fl.finishedAt = fl.now()
+		logRunDone(ctx, fl)
+	}()
 	defer func() {
 		fs.mu.Lock()
 		fs.forgetLocked(key, fl)
@@ -140,6 +170,33 @@ func (fs *extractFlights) run(ctx context.Context, key string, fl *extractFlight
 		}
 	}()
 	fl.out = fn(ctx, fl.stages)
+}
+
+// logRunDone writes the line the old synchronous "←" carried: outcome,
+// duration, stages, and the run's own fields (path, changeUnits, …), plus
+// the error on a line of its own, as respondError used to log it.
+func logRunDone(ctx context.Context, fl *extractFlight) {
+	out := fl.out
+	status := http.StatusOK
+	if out.err != nil {
+		status = out.status
+	}
+	line := fmt.Sprintf("http rid=%s extract done status=%d dur=%s",
+		fl.leaderRID, status, fl.finishedAt.Sub(fl.started).Round(time.Millisecond))
+	for i := 0; i+1 < len(out.fields); i += 2 {
+		line += fmt.Sprintf(" %v=%s", out.fields[i], logValue(out.fields[i+1]))
+	}
+	line += " stages=" + logValue(fl.stages.String())
+	if ctx.Err() != nil {
+		line += " cancelled=abandoned" // every job on it stopped polling
+	}
+	log.Print(line)
+	if out.err != nil {
+		// Unquoted, on its own line, exactly as respondError logged it when
+		// the call was synchronous: the error is the reader's first clue and
+		// %q-escaping mangles the quotes describeMxRoot and mx stderr carry.
+		log.Printf("http rid=%s extract error: %d: %v", fl.leaderRID, status, out.err)
+	}
 }
 
 // forgetLocked removes fl from the map, but only if it is still the flight

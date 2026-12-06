@@ -3,7 +3,9 @@ package api
 
 import (
 	"net/http"
+	"time"
 
+	"mera-extractor/internal/auth"
 	"mera-extractor/internal/workspace"
 )
 
@@ -18,6 +20,35 @@ type Server struct {
 	// &Server{...} in the tests keeps working with no change.
 	Workspace *workspace.Manager
 
+	// Auth decides which scopes a request carries (see auth.go). Nil fails
+	// closed: every protected route answers 401 and /health gives only its
+	// status. main sets it from auth.Load; tests that are not about
+	// authentication set auth.AllowAll().
+	Auth auth.Authenticator
+
+	// TrustCF: log CF-Connecting-IP on 401/403. Only behind Cloudflare.
+	TrustCF bool
+
+	// Async /extract (jobs.go). Zero means the default for each:
+	// MERA_JOB_ABANDON_AFTER (5m), MERA_JOB_TTL (30m), MERA_MAX_JOBS (2).
+	JobAbandonAfter time.Duration
+	JobTTL          time.Duration
+	MaxJobs         int
+	// Clock, when set, replaces time.Now for job expiry. Tests only.
+	Clock func() time.Time
+
+	jobs extractJobs
+
+	// Admin endpoints (adminstatus.go, adminjobs.go, adminlogs.go).
+	// Logs is the rotating log writer, nil when MERA_LOG_FILE is unset.
+	Logs         LogFiles
+	Version      string    // git SHA via -ldflags; "unknown" when empty
+	StartedAt    time.Time // for uptime
+	MinFreeBytes int64     // MERA_MIN_FREE_BYTES; 0 means DefaultMinFreeBytes
+
+	adminJobs adminJobStore
+	mxUsage   usageCache
+
 	// inflight collapses identical concurrent /extract requests; see
 	// inflight.go. Unexported and zero-value ready, so construction sites
 	// are unaffected.
@@ -29,9 +60,20 @@ func NewServer(workRoot, mxRoot string) *Server {
 }
 
 // Routes returns the full handler, access logging included. See accesslog.go.
+//
+// Every route names its own scope here; see auth.go for why there is no
+// global auth middleware. A new route without requireScope is open.
 func (s *Server) Routes() http.Handler {
 	mux := http.NewServeMux()
-	mux.HandleFunc("GET /health", s.handleHealth)
-	mux.HandleFunc("POST /extract", s.handleExtract)
+	mux.Handle("GET /health", s.optionalAuth(s.handleHealth))
+	mux.Handle("POST /extract", s.requireScope(auth.ScopeExtract, s.handleExtract))
+	mux.Handle("GET /extract/{jobId}", s.requireScope(auth.ScopeExtract, s.handleExtractPoll))
+
+	mux.Handle("GET /admin/status", s.requireScope(auth.ScopeAdmin, s.handleAdminStatus))
+	mux.Handle("GET /admin/jobs", s.requireScope(auth.ScopeAdmin, s.handleAdminJobs))
+	mux.Handle("GET /admin/jobs/{id}", s.requireScope(auth.ScopeAdmin, s.handleAdminJob))
+	mux.Handle("GET /admin/logs", s.requireScope(auth.ScopeAdmin, s.handleAdminLogs))
+	mux.Handle("GET /admin/logs/files", s.requireScope(auth.ScopeAdmin, s.handleAdminLogFiles))
+	mux.Handle("GET /admin/logs/files/{name}", s.requireScope(auth.ScopeAdmin, s.handleAdminLogFile))
 	return withAccessLog(mux)
 }

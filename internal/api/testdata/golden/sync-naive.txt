@@ -1,0 +1,2 @@
+200
+{"mprPath":"<WORK>/head/MERA.mpr","units":[{"qualifiedName":"Sales.ACT_One","mdl":"MDL(Sales.ACT_One)"}]}

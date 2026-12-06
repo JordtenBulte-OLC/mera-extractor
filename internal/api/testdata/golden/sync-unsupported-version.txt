@@ -1,0 +1,2 @@
+422
+{"error":"requestId=req-422: mx diff: unsupported Mendix version: Mendix version 9.24 is not supported"}

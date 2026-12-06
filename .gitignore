@@ -12,3 +12,7 @@ build.log
 # Never — secrets, even though the current setup keeps them outside this repo entirely
 *.env
 .mera-secrets.sh
+
+# API keys (stage 9 Phase 2). Created by scripts/new-api-keys.sh, mounted as
+# Docker secrets. Never committed.
+/secrets/

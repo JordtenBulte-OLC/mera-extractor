@@ -255,6 +255,10 @@ Getting the binaries into the image is `./fetch-mx.sh add-trimmed-version <versi
 ### 1.4 The REST contract
  
 Write this down before you write code, and treat it as frozen. Both sides depend on it.
+
+> **Correction, logged 2026-12-06.** The `Authorization` line below was never implemented as written. What shipped in stage 9 Phase 2 is a **static bearer key**, not a short-lived token minted by Mendix, and there are two of them: `MERA_API_KEY` (scope Extract: `POST /extract`, the full `GET /health`) and `MERA_ADMIN_KEY` (scope Admin: `/admin/*`). Missing or wrong key → `401` with `WWW-Authenticate: Bearer`; right key, wrong scope → `403`; a keyless `GET /health` answers `{"status":…}` only. Why static keys: minting tokens needs a shared signing secret on both sides anyway, and it buys nothing until there is a real identity provider. That comes in Phase 7, where an Entra client-credentials token with app roles `Extractor.Extract`/`Extractor.Admin` replaces the keys behind the same `Authenticator` interface. Source of truth for the endpoint table is now `MERA-stage9.md` §8.
+
+> **Correction, logged 2026-12-06 (stage 9 Phase 3): the contract below is no longer synchronous.** `POST /extract` takes the same body but answers `202 {jobId, requestId, state, statusUrl}` at once; the caller polls `GET /extract/{jobId}` until `state` is `succeeded` (with `result` = the response body below, unchanged) or `failed` (with `status` = the HTTP status this section would have used, and the error body). Unknown or expired job → `404`; too many runs → `429` with `Retry-After`. Why the frozen contract had to change: Cloudflare closes any proxied request that has not received response headers within 100 s (`524`), and a real extraction over a slow Team Server link takes longer; Azure Container Apps ingress has a similar cap. Real captures: `testdata/contract/`. Design: design notes §9.
  
 ```
 POST /extract

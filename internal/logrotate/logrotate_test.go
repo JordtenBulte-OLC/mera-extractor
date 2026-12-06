@@ -79,7 +79,7 @@ func TestSizeRollDoesNotSplitRecords(t *testing.T) {
 	w.now = fixedClock(&clk)
 
 	a := []byte("0123456789\n") // 11 bytes
-	b := []byte("abcdefghij\n")  // 11 bytes; 11+11 = 22 > 20 -> roll before b
+	b := []byte("abcdefghij\n") // 11 bytes; 11+11 = 22 > 20 -> roll before b
 
 	if _, err := w.Write(a); err != nil {
 		t.Fatalf("Write a: %v", err)
@@ -204,8 +204,8 @@ func TestNoSizeCap(t *testing.T) {
 	}
 }
 
-// 8. Repeated size rolls produce .1 .2 .3 and the parser reads multi-digit
-//    iterators correctly (".2" is 2, not confused with anything else).
+//  8. Repeated size rolls produce .1 .2 .3 and the parser reads multi-digit
+//     iterators correctly (".2" is 2, not confused with anything else).
 func TestSequenceNumbering(t *testing.T) {
 	dir := t.TempDir()
 	clk := time.Date(2026, 8, 30, 10, 0, 0, 0, time.Local)
@@ -251,7 +251,7 @@ func TestNoExtension(t *testing.T) {
 	}
 }
 
-// 10. Concurrent writers: every line lands exactly once, no interleaving,
+//  10. Concurrent writers: every line lands exactly once, no interleaving,
 //     file count is consistent with the byte total and the cap.
 func TestConcurrentWrites(t *testing.T) {
 	dir := t.TempDir()
@@ -310,10 +310,10 @@ func TestConcurrentWrites(t *testing.T) {
 func TestHighestSeqForIsolation(t *testing.T) {
 	dir := t.TempDir()
 	for _, n := range []string{
-		"extractor-2026-08-29.log",     // other day
-		"extractor-2026-08-30.log.gz",  // compressed, wrong suffix
-		"unrelated.log",                // not ours
-		"extractor-2026-08-300.log",    // prefix-adjacent, must not match
+		"extractor-2026-08-29.log",    // other day
+		"extractor-2026-08-30.log.gz", // compressed, wrong suffix
+		"unrelated.log",               // not ours
+		"extractor-2026-08-300.log",   // prefix-adjacent, must not match
 	} {
 		if err := os.WriteFile(filepath.Join(dir, n), []byte("x"), 0o644); err != nil {
 			t.Fatalf("seed %s: %v", n, err)
@@ -330,7 +330,7 @@ func TestHighestSeqForIsolation(t *testing.T) {
 	}
 }
 
-// 12. New fails when the target directory cannot be created, so main.go can
+//  12. New fails when the target directory cannot be created, so main.go can
 //     fall back to stdout-only logging.
 func TestNewMkdirFailure(t *testing.T) {
 	parent := filepath.Join(t.TempDir(), "ro")
@@ -341,5 +341,51 @@ func TestNewMkdirFailure(t *testing.T) {
 
 	if _, err := New(filepath.Join(parent, "sub", "extractor.log"), 1<<20); err == nil {
 		t.Fatal("New succeeded, want error creating unwritable dir")
+	}
+}
+
+func TestOwns(t *testing.T) {
+	w, err := New(filepath.Join(t.TempDir(), "extractor.log"), 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, want := range map[string]bool{
+		"extractor-2026-12-06.log":                         true,
+		"extractor-2026-12-06.1.log":                       true,
+		"extractor-2026-12-06.17.log":                      true,
+		"extractor-2026-12-06.0.log":                       false, // iterator 0 has no suffix
+		"extractor-2026-12-06.01.log":                      false,
+		"extractor-2026-12-06.+1.log":                      false,
+		"extractor-2026-12-06.-1.log":                      false,
+		"extractor-2026-13-40.log":                         false,
+		"extractor-2026-12-6.log":                          false,
+		"extractor-2026-12-06.log.gz":                      false,
+		"extractor.log":                                    false,
+		"other-2026-12-06.log":                             false,
+		"../extractor-2026-12-06.log":                      false,
+		"extractor-2026-12-06.log/../../etc/passwd":        false,
+		"extractor-2026-12-06/../../proc/self/environ.log": false,
+		"extractor-2026-12-06.1/../x.log":                  false,
+		"":                                                 false,
+	} {
+		if got := w.Owns(name); got != want {
+			t.Errorf("Owns(%q) = %v, want %v", name, got, want)
+		}
+	}
+}
+
+func TestCurrent(t *testing.T) {
+	w, err := New(filepath.Join(t.TempDir(), "extractor.log"), 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := w.Current(); got != "" {
+		t.Errorf("before any write: %q", got)
+	}
+	w.now = func() time.Time { return time.Date(2026, 12, 6, 10, 0, 0, 0, time.UTC) }
+	w.Write([]byte("x\n"))
+	defer w.Close()
+	if got := w.Current(); got != "extractor-2026-12-06.log" || !w.Owns(got) {
+		t.Errorf("Current = %q", got)
 	}
 }

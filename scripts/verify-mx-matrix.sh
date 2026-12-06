@@ -23,6 +23,13 @@
 #   MERA_VERSIONS_FILE   manifest path         (default: mx-versions.txt)
 #   MERA_HEALTH_URL      skip starting a container and probe this URL instead
 #   MERA_HEALTH_TIMEOUT  seconds to wait for readiness (default: 60)
+#   MERA_API_KEY         service key for MERA_HEALTH_URL mode (default: the
+#                        contents of secrets/mera_api_key, if present)
+#
+# Since stage 9 Phase 2, /health without a key returns only {"status":…}, so
+# this script must send a key to see mxVersions. When it starts its own
+# container it makes a pair of throwaway keys for that run; the container
+# would refuse to start without keys anyway.
 #
 # Exit codes: 0 match · 1 mismatch · 2 could not run the check at all.
 
@@ -32,6 +39,7 @@ IMAGE="${MERA_IMAGE:-mera-extractor:local}"
 VERSIONS_FILE="${MERA_VERSIONS_FILE:-mx-versions.txt}"
 HEALTH_URL="${MERA_HEALTH_URL:-}"
 HEALTH_TIMEOUT="${MERA_HEALTH_TIMEOUT:-60}"
+API_KEY="${MERA_API_KEY:-}"
 
 CONTAINER=""
 cleanup() {
@@ -72,9 +80,17 @@ start_container() {
     docker image inspect "$IMAGE" >/dev/null 2>&1 \
         || die "image $IMAGE not found — build it first (docker compose build)"
 
+    # Throwaway keys for this run only. Passed with -e, so they show in
+    # `docker inspect` while the container lives; it is bound to loopback
+    # and removed on exit, and the keys are never used again.
+    API_KEY="$(head -c 48 /dev/urandom | base64 | tr -d '\n')"
+    local admin_key
+    admin_key="$(head -c 48 /dev/urandom | base64 | tr -d '\n')"
+
     # Port 0 lets the kernel pick, so this never collides with a running
     # compose stack, Mendix Studio Pro's 8080/8090, or a parallel CI job.
-    CONTAINER="$(docker run -d --rm -p 127.0.0.1:0:8080 "$IMAGE")" \
+    CONTAINER="$(docker run -d --rm -p 127.0.0.1:0:8080 \
+        -e MERA_API_KEY="$API_KEY" -e MERA_ADMIN_KEY="$admin_key" "$IMAGE")" \
         || die "could not start $IMAGE"
 
     local hostport
@@ -87,10 +103,19 @@ start_container() {
 fetch_health() {
     local waited=0 body
     while :; do
-        if body="$(curl -fsS --max-time 10 "$HEALTH_URL" 2>/dev/null)"; then
-            printf '%s' "$body"
-            return 0
-        fi
+        # The key goes in through a here-string config (-K -), not argv, so
+        # it does not show up in `ps` while curl runs.
+        # Not -f: a 401 must be told apart from "not up yet". The status code
+        # comes last, on its own line.
+        local out code
+        out="$(curl -sS --max-time 10 -w '\n%{http_code}' -K - "$HEALTH_URL" 2>/dev/null \
+                <<<"header = \"Authorization: Bearer $API_KEY\"")" || out=""
+        code="${out##*$'\n'}"
+        body="${out%$'\n'*}"
+        case "$code" in
+            200) printf '%s' "$body"; return 0 ;;
+            401|403) die "/health answered $code: the service key was rejected" ;;
+        esac
         waited=$((waited + 1))
         [ "$waited" -lt "$HEALTH_TIMEOUT" ] || {
             if [ -n "$CONTAINER" ]; then
@@ -117,12 +142,21 @@ extract_field() {
 # --------------------------------------------------------------------------
 
 main() {
-    [ -n "$HEALTH_URL" ] || start_container
+    if [ -z "$HEALTH_URL" ]; then
+        start_container
+    elif [ -z "$API_KEY" ] && [ -s secrets/mera_api_key ]; then
+        API_KEY="$(cat secrets/mera_api_key)"
+    fi
+    [ -n "$API_KEY" ] || die "no service key: set MERA_API_KEY (keyless /health has no mxVersions)"
 
     local body declared installed status
     body="$(fetch_health)"
 
     status="$(printf '%s' "$body" | extract_field status)"
+    case "$body" in
+        *'"mxVersions"'*) ;;
+        *) die "/health returned no mxVersions; is the key right? body: $body" ;;
+    esac
     printf 'status: %s\n' "${status:-<unparsed>}"
 
     declared="$(read_declared | sort -u)"

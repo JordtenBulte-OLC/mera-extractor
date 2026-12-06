@@ -2,8 +2,6 @@
 package api
 
 import (
-	"net/http"
-	"net/http/httptest"
 	"regexp"
 	"strings"
 	"testing"
@@ -34,13 +32,13 @@ func TestAccessLog_ExtractCarriesStages(t *testing.T) {
 	buf := captureLog(t)
 	h := newHarness(t)
 
-	r := httptest.NewRequest(http.MethodPost, "/extract",
-		strings.NewReader(`{"requestId":"req-1","repoUrl":"https://git.example/x.git","baseSha":"aaaaaaa","headSha":"bbbbbbb"}`))
-	h.srv.Routes().ServeHTTP(httptest.NewRecorder(), r)
+	h.post(`{"requestId":"req-1","repoUrl":"https://git.example/x.git","baseSha":"aaaaaaa","headSha":"bbbbbbb"}`)
 
-	m := regexp.MustCompile(`← POST /extract status=200 .* stages=(\S+)`).FindStringSubmatch(buf.String())
+	// Since Phase 3 the POST answers 202 before the run starts, so the
+	// stages ride on the run's own "extract done" line instead of the "←".
+	m := regexp.MustCompile(`extract done status=200 .* stages=(\S+)`).FindStringSubmatch(buf.String())
 	if m == nil {
-		t.Fatalf("no stages= on the ← line:\n%s", buf.String())
+		t.Fatalf("no stages= on the done line:\n%s", buf.String())
 	}
 	var names []string
 	for _, part := range strings.Split(m[1], ",") {
@@ -59,11 +57,9 @@ func TestAccessLog_FailedExtractCarriesStagesSoFar(t *testing.T) {
 	h.srv.Deps.MxHighest = nil // falls back to the real lookup under /opt/mx...
 	h.srv.MxRoot = t.TempDir() // ...which is empty, so prepare fails
 
-	r := httptest.NewRequest(http.MethodPost, "/extract",
-		strings.NewReader(`{"repoUrl":"https://git.example/x.git","baseSha":"aaaaaaa","headSha":"bbbbbbb"}`))
-	h.srv.Routes().ServeHTTP(httptest.NewRecorder(), r)
+	h.post(`{"repoUrl":"https://git.example/x.git","baseSha":"aaaaaaa","headSha":"bbbbbbb"}`)
 
-	if !regexp.MustCompile(`← POST /extract status=500 .*stages=clone:[^,]+,prepare:`).MatchString(buf.String()) {
-		t.Errorf("want clone and prepare stages on the failed ← line:\n%s", buf.String())
+	if !regexp.MustCompile(`extract done status=500 .*stages=clone:[^,]+,prepare:`).MatchString(buf.String()) {
+		t.Errorf("want clone and prepare stages on the failed done line:\n%s", buf.String())
 	}
 }

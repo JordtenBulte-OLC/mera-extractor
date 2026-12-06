@@ -8,7 +8,11 @@ WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download
 COPY . .
-RUN CGO_ENABLED=0 go build -o /out/extractor .
+# The commit the image was built from, for GET /admin/status. .git is not in
+# the build context (.dockerignore), so Go cannot stamp it itself; compose
+# passes GIT_SHA (see docker-compose.yml).
+ARG GIT_SHA=unknown
+RUN CGO_ENABLED=0 go build -ldflags "-X main.version=${GIT_SHA}" -o /out/extractor .
 
 # ---------- stage 2: mx/mxbuild acquisition, trimmed before it ever
 # reaches the final image ----------

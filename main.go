@@ -7,12 +7,14 @@ import (
 	"log"
 	"net/http"
 	"os"
+	"runtime/debug"
 	"strconv"
 	"time"
 
 	"github.com/joho/godotenv"
 
 	"mera-extractor/internal/api"
+	"mera-extractor/internal/auth"
 	"mera-extractor/internal/gitops"
 	"mera-extractor/internal/logrotate"
 	"mera-extractor/internal/mx"
@@ -20,7 +22,40 @@ import (
 	"mera-extractor/internal/workspace"
 )
 
+// version is set at build time: -ldflags "-X main.version=<git sha>" (the
+// Dockerfile does it from the GIT_SHA build arg). Empty in a plain `go build`,
+// where buildVersion falls back to the VCS stamp Go embeds itself.
+var version string
+
+func buildVersion() string {
+	if version != "" {
+		return version
+	}
+	if bi, ok := debug.ReadBuildInfo(); ok {
+		rev, dirty := "", false
+		for _, s := range bi.Settings {
+			switch s.Key {
+			case "vcs.revision":
+				rev = s.Value
+			case "vcs.modified":
+				dirty = s.Value == "true"
+			}
+		}
+		if len(rev) > 12 {
+			rev = rev[:12]
+		}
+		if rev != "" && dirty {
+			rev += "-dirty"
+		}
+		if rev != "" {
+			return rev
+		}
+	}
+	return "unknown"
+}
+
 func main() {
+	startedAt := time.Now()
 	if err := godotenv.Load(); err != nil {
 		log.Println("no .env file found, relying on real environment")
 	}
@@ -52,6 +87,9 @@ func main() {
 		}
 	}
 
+	// Set only when the file writer exists: an interface holding a nil
+	// *logrotate.Writer would not compare equal to nil in the handlers.
+	var logFiles api.LogFiles
 	if p := os.Getenv("MERA_LOG_FILE"); p != "" {
 		// Rotate on the calendar-day boundary and at a size cap, so
 		// /logs/extractor.log never grows without bound. Files are named
@@ -72,7 +110,18 @@ func main() {
 			// stdout first: if the log disk fills or turns read-only, the
 			// container still gets console output before MultiWriter aborts.
 			log.SetOutput(io.MultiWriter(os.Stdout, w))
+			logFiles = w
 		}
+	}
+
+	// After the log file is set up, so a refusal to start lands in it too.
+	// Fail closed: no keys and no MERA_AUTH_DISABLED=true means no server.
+	authCfg, err := auth.Load(os.Getenv, os.ReadFile)
+	if err != nil {
+		log.Fatalf("auth: %v", err)
+	}
+	for _, n := range authCfg.Notices {
+		log.Print(n)
 	}
 
 	if v := os.Getenv("MERA_CLONE_TIMEOUT"); v != "" {
@@ -106,6 +155,42 @@ func main() {
 
 	srv := api.NewServer(wsm.Dir(), mxRoot)
 	srv.Workspace = wsm
+	srv.Auth = authCfg.Auth
+	srv.TrustCF = authCfg.TrustCF
+	srv.Logs = logFiles
+	srv.Version = buildVersion()
+	srv.StartedAt = startedAt
+	if v := os.Getenv("MERA_MIN_FREE_BYTES"); v != "" {
+		if n, err := strconv.ParseInt(v, 10, 64); err == nil && n > 0 {
+			srv.MinFreeBytes = n
+		} else {
+			log.Printf("MERA_MIN_FREE_BYTES=%q invalid, keeping default %d", v, api.DefaultMinFreeBytes)
+		}
+	}
+	log.Printf("extractor version %s", srv.Version)
+
+	// Async /extract (stage 9 Phase 3). Unset or invalid keeps the default.
+	if v := os.Getenv("MERA_JOB_ABANDON_AFTER"); v != "" {
+		if d, err := time.ParseDuration(v); err == nil && d > 0 {
+			srv.JobAbandonAfter = d
+		} else {
+			log.Printf("MERA_JOB_ABANDON_AFTER=%q invalid, keeping default %s", v, api.DefaultJobAbandonAfter)
+		}
+	}
+	if v := os.Getenv("MERA_JOB_TTL"); v != "" {
+		if d, err := time.ParseDuration(v); err == nil && d > 0 {
+			srv.JobTTL = d
+		} else {
+			log.Printf("MERA_JOB_TTL=%q invalid, keeping default %s", v, api.DefaultJobTTL)
+		}
+	}
+	if v := os.Getenv("MERA_MAX_JOBS"); v != "" {
+		if n, err := strconv.Atoi(v); err == nil && n > 0 {
+			srv.MaxJobs = n
+		} else {
+			log.Printf("MERA_MAX_JOBS=%q invalid, keeping default %d", v, api.DefaultMaxJobs)
+		}
+	}
 
 	addr := ":" + port
 	log.Printf("extractor listening on %s (workRoot=%s)", addr, wsm.Dir())

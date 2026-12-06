@@ -336,31 +336,6 @@ func changeKindCounts(units []changeUnit) string {
 	return strings.Join(parts, ",")
 }
 
-func (s *Server) handleExtract(w http.ResponseWriter, r *http.Request) {
-	var req extractRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		respondError(w, r, http.StatusBadRequest, err)
-		return
-	}
-	annotateExtractRequest(r, req)
-	if req.BaseSha == "" || req.HeadSha == "" {
-		respondExtractError(w, r, req, http.StatusBadRequest, errors.New("baseSha and headSha are both required"))
-		return
-	}
-
-	d := s.Deps.withDefaults()
-
-	if len(req.Units) > 0 || len(req.Modules) > 0 {
-		// The escape hatch is not collapsed: it is a manual debugging path,
-		// and its response shape differs from the diff path's.
-		stages := &stageTimer{}
-		s.extractNaive(r.Context(), w, r, d, req, stages)
-		annotate(r, "stages", stages.String())
-		return
-	}
-	s.extractDiffShared(w, r, d, req)
-}
-
 // cloneForExtract runs Step 1 (both worktrees) and returns a release func
 // that the caller must defer. It stops the heartbeat and removes the workdir.
 //
@@ -391,47 +366,9 @@ func (s *Server) cloneForExtract(ctx context.Context, d Deps, req extractRequest
 	return clone, release, nil
 }
 
-// extractDiffShared runs the diff path through s.inflight, so identical
-// concurrent requests share one clone and one mx pipeline, then writes this
-// caller's own copy of the outcome.
-func (s *Server) extractDiffShared(w http.ResponseWriter, r *http.Request, d Deps, req extractRequest) {
-	rid := requestRID(r)
-	key := extractKey(req)
-	fl, joined := s.inflight.join(rid, key,
-		func(ctx context.Context, stages *stageTimer) extractOutcome {
-			// r is captured for its rid only, for the warning log lines.
-			// Annotations travel back in the outcome instead, because this
-			// run can outlive r: its own "←" line may already be written.
-			return s.extractDiff(ctx, r, d, req, stages)
-		})
-	if joined {
-		// Logged now, not when the run ends: that can be minutes away, and
-		// until then this line is the only sign the two requests share work.
-		log.Printf("http rid=%s extract joined in-flight run rid=%s (running: %s)",
-			rid, fl.leaderRID, fl.stages.String())
-		annotate(r, "joined", fl.leaderRID)
-	}
-	out, err := s.inflight.wait(r.Context(), key, fl)
-	if err != nil {
-		annotate(r, "stages", fl.stages.String())
-		respondExtractError(w, r, req, statusClientClosedRequest,
-			fmt.Errorf("caller went away before the extraction finished: %w", err))
-		return
-	}
-	annotate(r, out.fields...)
-	annotate(r, "stages", fl.stages.String())
-	if out.err != nil {
-		respondExtractError(w, r, req, out.status, out.err)
-		return
-	}
-	resp := out.resp // a copy; every caller gets its own requestId echoed back
-	resp.RequestID = req.RequestID
-	writeJSON(w, http.StatusOK, resp)
-}
-
 // extractDiff is the Stage 8 default path: real change detection via mx diff.
-// It returns its outcome rather than writing it, so that every caller sharing
-// the run can write its own copy (see extractDiffShared).
+// It returns its outcome rather than writing it: the run outlives the request
+// that started it, and every job sharing the run reads its own copy (jobs.go).
 func (s *Server) extractDiff(ctx context.Context, r *http.Request, d Deps, req extractRequest, stages *stageTimer) extractOutcome {
 	defer stages.stop()
 	fail := func(status int, err error) extractOutcome {
@@ -591,21 +528,22 @@ func (s *Server) diffResponse(mendixVersion, storageFormat, toolsetVersion, mxcl
 // Units/Modules escape hatch. It runs against the HEAD worktree — the request
 // no longer carries a single `sha`, and head is the only defensible reading of
 // "the app" when two commits are in play.
-func (s *Server) extractNaive(ctx context.Context, w http.ResponseWriter, r *http.Request, d Deps, req extractRequest, stages *stageTimer) {
+func (s *Server) extractNaive(ctx context.Context, r *http.Request, d Deps, req extractRequest, stages *stageTimer) extractOutcome {
 	defer stages.stop()
+	fail := func(err error) extractOutcome {
+		return extractOutcome{status: http.StatusBadGateway, err: err, fields: []any{"path", "naive"}}
+	}
 
 	stages.start("clone")
 	clone, release, err := s.cloneForExtract(ctx, d, req)
 	if err != nil {
-		respondExtractError(w, r, req, http.StatusBadGateway, err)
-		return
+		return fail(err)
 	}
 	defer release()
 
 	mprPath, err := d.FindMpr(clone.HeadDir)
 	if err != nil {
-		respondExtractError(w, r, req, http.StatusBadGateway, err)
-		return
+		return fail(err)
 	}
 
 	units := req.Units
@@ -613,8 +551,7 @@ func (s *Server) extractNaive(ctx context.Context, w http.ResponseWriter, r *htt
 		stages.start("enumerate")
 		enumerated, err := enumerate(ctx, d, mprPath, req.Modules)
 		if err != nil {
-			respondExtractError(w, r, req, http.StatusBadGateway, err)
-			return
+			return fail(err)
 		}
 		units = enumerated
 	}
@@ -622,14 +559,16 @@ func (s *Server) extractNaive(ctx context.Context, w http.ResponseWriter, r *htt
 	stages.start("describe")
 	unitResults, warnings := describeAll(ctx, d, mprPath, units)
 	stages.stop()
-	annotate(r, "path", "naive", "units", len(unitResults), "warnings", len(warnings))
 	logWarnings(r, req, warnings)
 
-	writeJSON(w, http.StatusOK, legacyExtractResponse{
-		MprPath:  mprPath,
-		Units:    unitResults,
-		Warnings: warnings,
-	})
+	return extractOutcome{
+		naive: &legacyExtractResponse{
+			MprPath:  mprPath,
+			Units:    unitResults,
+			Warnings: warnings,
+		},
+		fields: []any{"path", "naive", "units", len(unitResults), "warnings", len(warnings)},
+	}
 }
 
 // describeMxRoot renders MxRoot for an error message, adding what it actually

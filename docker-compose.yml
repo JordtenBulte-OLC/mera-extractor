@@ -13,6 +13,11 @@ services:
       context: .
       dockerfile: Dockerfile
       target: runtime
+      args:
+        # Shown by GET /admin/status. Build with
+        #   GIT_SHA=$(git rev-parse --short HEAD) docker compose up -d --build
+        # Without it the version reads "unknown".
+        GIT_SHA: ${GIT_SHA:-unknown}
     image: mera-extractor:local
     container_name: mera-extractor
 
@@ -54,10 +59,34 @@ services:
       # MERA_WORKSPACE_TTL: "30m"
 
       # Deadline for /extract's clone step (fetch + both model checkouts +
-      # text-diff prefetch). Default 3m. Whatever calls /extract must wait
-      # LONGER than this plus the mx/mxcli stages, or the caller gives up
-      # first and never sees the extractor's own timeout error.
+      # text-diff prefetch). Default 3m. Since stage 9 Phase 3 the caller no
+      # longer holds a connection open for it: POST /extract answers 202 and
+      # the caller polls GET /extract/{jobId}.
       # MERA_CLONE_TIMEOUT: "3m"
+
+      # Async /extract (stage 9 Phase 3). A run is cancelled when no poll has
+      # arrived for MERA_JOB_ABANDON_AFTER; a finished job stays readable for
+      # MERA_JOB_TTL; beyond MERA_MAX_JOBS concurrent runs POST /extract
+      # answers 429 with Retry-After. Defaults shown.
+      # MERA_JOB_ABANDON_AFTER: "5m"
+      # MERA_JOB_TTL: "30m"
+      # MERA_MAX_JOBS: "2"
+
+      # GET /admin/status warns when free space on /work or /opt/mx drops
+      # below this (bytes); Phase 5 will refuse an mx install below it.
+      # MERA_MIN_FREE_BYTES: "3221225472"   # 3 GiB
+
+      # Bearer keys (MERA-stage9.md Phase 2), read from the Docker secrets
+      # below. Create them once with scripts/new-api-keys.sh. Without them the
+      # extractor refuses to start: that is deliberate (fail closed). For a
+      # keyless local run use MERA_AUTH_DISABLED: "true" instead, never on a
+      # host reachable from outside.
+      MERA_API_KEY_FILE: /run/secrets/mera_api_key
+      MERA_ADMIN_KEY_FILE: /run/secrets/mera_admin_key
+
+    secrets:
+      - mera_api_key
+      - mera_admin_key
 
     # NEVER put MERA_PAT here. The PAT arrives per request in the /extract
     # body and is written to a 0600 credential file that is deleted as soon
@@ -134,6 +163,15 @@ services:
 
 volumes:
   mera-work:
+
+# Files under ./secrets/ (git-ignored, docker-ignored). Without swarm, compose
+# bind-mounts each file with its host owner and mode, so it must be readable
+# by the container's uid 10001: see scripts/new-api-keys.sh for the modes.
+secrets:
+  mera_api_key:
+    file: ./secrets/mera_api_key
+  mera_admin_key:
+    file: ./secrets/mera_admin_key
 
 # ---------------------------------------------------------------------------
 # Reaching it from Mendix

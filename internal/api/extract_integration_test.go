@@ -6,8 +6,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"mera-extractor/internal/auth"
 	"net/http"
-	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -15,10 +15,15 @@ import (
 	"sort"
 	"strings"
 	"testing"
+	"time"
 
 	"mera-extractor/internal/gitops"
 	"mera-extractor/internal/mx"
 )
+
+// integrationTimeout bounds a real extraction: clone over Team Server plus
+// the mx pipeline. The slowest seen so far is ~45 s.
+const integrationTimeout = 10 * time.Minute
 
 // Guarded end-to-end test — real Team Server, real mx binaries, real mxcli.
 // Nothing is faked: the Server is built by NewServer, so every Deps field
@@ -63,9 +68,8 @@ func TestExtract_Integration(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	r := httptest.NewRequest(http.MethodPost, "/extract", strings.NewReader(string(body)))
-	w := httptest.NewRecorder()
-	srv.handleExtract(w, r)
+	srv.Auth = auth.AllowAll() // auth has its own tests
+	w := postAndAwait(t, srv, string(body), integrationTimeout)
 
 	if w.Code != http.StatusOK {
 		t.Fatalf("status = %d\n%s", w.Code, w.Body.String())
@@ -347,9 +351,8 @@ func TestExtract_IntegrationEscapeHatch(t *testing.T) {
 		BaseSha: baseSha, HeadSha: headSha,
 		Modules: []string{"Administration"}, // ~19 units, small enough to be quick
 	})
-	r := httptest.NewRequest(http.MethodPost, "/extract", strings.NewReader(string(body)))
-	w := httptest.NewRecorder()
-	srv.handleExtract(w, r)
+	srv.Auth = auth.AllowAll() // auth has its own tests
+	w := postAndAwait(t, srv, string(body), integrationTimeout)
 
 	if w.Code != http.StatusOK {
 		t.Fatalf("status = %d\n%s", w.Code, w.Body.String())
@@ -418,8 +421,8 @@ func TestExtract_SparseCheckoutNames_Integration(t *testing.T) {
 		RequestID: "integration-names", RepoURL: repoURL, Username: "pat", Pat: pat,
 		BaseSha: baseSha, HeadSha: headSha,
 	})
-	w := httptest.NewRecorder()
-	srv.handleExtract(w, httptest.NewRequest(http.MethodPost, "/extract", strings.NewReader(string(body))))
+	srv.Auth = auth.AllowAll() // auth has its own tests
+	w := postAndAwait(t, srv, string(body), integrationTimeout)
 	if w.Code != http.StatusOK {
 		t.Fatalf("status = %d\n%s", w.Code, w.Body.String())
 	}

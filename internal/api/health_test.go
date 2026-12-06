@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	"mera-extractor/internal/auth"
 	"mera-extractor/internal/mx"
 )
 
@@ -18,7 +19,9 @@ func getHealth(t *testing.T, srv *Server) (*httptest.ResponseRecorder, healthRes
 	t.Helper()
 	r := httptest.NewRequest(http.MethodGet, "/health", nil)
 	w := httptest.NewRecorder()
-	srv.handleHealth(w, r)
+	// Through Routes, so optionalAuth runs: a keyless /health answers with
+	// the status alone, and these tests are about the full body.
+	srv.Routes().ServeHTTP(w, r)
 
 	var resp healthResponse
 	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
@@ -30,6 +33,7 @@ func getHealth(t *testing.T, srv *Server) (*httptest.ResponseRecorder, healthRes
 func healthServer(mxRoot string, versions []mx.Binary, listErr error, mxcliVer string, mxcliErr error) *Server {
 	return &Server{
 		MxRoot: mxRoot,
+		Auth:   auth.AllowAll(),
 		Deps: Deps{
 			MxListVersions: func(string) ([]mx.Binary, error) { return versions, listErr },
 			MxcliVersion:   func(context.Context) (string, error) { return mxcliVer, mxcliErr },
@@ -150,7 +154,7 @@ func TestHealth_EmptyVersionsEncodeAsArray(t *testing.T) {
 	srv := healthServer("/opt/mx", nil, nil, "v0.19.0", nil)
 	r := httptest.NewRequest(http.MethodGet, "/health", nil)
 	w := httptest.NewRecorder()
-	srv.handleHealth(w, r)
+	srv.Routes().ServeHTTP(w, r)
 
 	if !strings.Contains(w.Body.String(), `"mxVersions":[]`) {
 		t.Errorf("want mxVersions:[], got %s", w.Body.String())
@@ -161,6 +165,7 @@ func TestHealth_EmptyVersionsEncodeAsArray(t *testing.T) {
 // otherwise the seam has quietly become mandatory.
 func TestHealth_ZeroDepsUsesRealImplementations(t *testing.T) {
 	srv := NewServer(t.TempDir(), t.TempDir())
+	srv.Auth = auth.AllowAll()
 	w, resp := getHealth(t, srv)
 
 	if w.Code != http.StatusOK {

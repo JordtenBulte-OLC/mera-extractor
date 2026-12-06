@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -17,6 +16,7 @@ import (
 	"sync"
 	"testing"
 
+	"mera-extractor/internal/auth"
 	"mera-extractor/internal/gitops"
 	"mera-extractor/internal/mx"
 	"mera-extractor/internal/mxcli"
@@ -80,6 +80,7 @@ func newHarness(t *testing.T) *harness {
 	h.srv = &Server{
 		WorkRoot: work,
 		MxRoot:   "/opt/mx",
+		Auth:     auth.AllowAll(), // auth has its own tests; see auth_test.go
 		Deps: Deps{
 			CloneBoth: func(ctx context.Context, workRoot string, req gitops.CloneBothRequest) (gitops.CloneBothResult, error) {
 				return gitops.CloneBothResult{
@@ -145,14 +146,6 @@ func newHarness(t *testing.T) *harness {
 		},
 	}
 	return h
-}
-
-func (h *harness) post(body string) *httptest.ResponseRecorder {
-	h.t.Helper()
-	r := httptest.NewRequest(http.MethodPost, "/extract", strings.NewReader(body))
-	w := httptest.NewRecorder()
-	h.srv.handleExtract(w, r)
-	return w
 }
 
 // postDefault issues a valid two-SHA request; every diff-path test uses it.
@@ -432,15 +425,7 @@ func TestExtract_RelativeMxRootErrorNamesTheResolvedPath(t *testing.T) {
 	// generic message. Capture log output for the duration of this test
 	// rather than relying on the real destination (stdout, or wherever
 	// MERA_LOG_FILE points), and restore it after.
-	var logBuf bytes.Buffer
-	origOutput := log.Writer()
-	origFlags := log.Flags()
-	log.SetOutput(&logBuf)
-	log.SetFlags(0)
-	t.Cleanup(func() {
-		log.SetOutput(origOutput)
-		log.SetFlags(origFlags)
-	})
+	logBuf := captureLog(t) // the run logs from its own goroutine
 
 	// Decode rather than string-matching the raw body: JSON escapes the quotes
 	// describeMxRoot emits, so `"./.mx-binaries"` appears on the wire as

@@ -74,3 +74,11 @@ func (t *stageTimer) String() string {
 	}
 	return strings.Join(parts, ",")
 }
+
+// Current is the stage running now, or "" between stages and after the last.
+// GET /extract/{jobId} shows it as the job's progress.
+func (t *stageTimer) Current() string {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.current
+}

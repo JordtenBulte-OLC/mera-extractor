@@ -170,8 +170,24 @@ one-to-one onto the two Entra app roles in Phase 7 (`Extractor.Extract`,
   (assert on the captured log buffer).
 
 ### Verify
-- [ ] The curl matrix above, against the running container.
+- [x] The curl matrix above, against the running container.
+      (2026-12-06. `/extract`: no header, `Basic`, `Bearer ` empty, wrong
+      key → 401 with `WWW-Authenticate: Bearer`; admin key → 403; service
+      key → through. `/health`: keyless → `{"status":"ok"}`; service or admin
+      key → full body; wrong key → 401. A real extraction of
+      `13677c2 → c340a97` with the service key is byte-identical to the Phase
+      1 capture. No 16-character fragment of either key in the log files;
+      every `←` line carries `auth=` and, where relevant, `scope=`. Missing
+      key files → container refuses to start, as designed.)
 - [ ] MERA still extracts once its side sends the header (MERA plan, step 2).
+
+*Built 2026-12-06:* `internal/auth` (keys, scopes, loader), `internal/api/auth.go`
+(per-route middleware), compose secrets + `scripts/new-api-keys.sh`, and
+`scripts/verify-mx-matrix.sh` sending a key. Choices this spec left open, and
+why: design notes §8. **One correction to Phase 6 below:** the secret files
+cannot be `chmod 600` with compose file secrets (tested, see design notes §8).
+The Phase 6 secrets item is otherwise already done for the two API keys; the
+tunnel token is still to come.
 
 ---
 
@@ -252,9 +268,23 @@ as a dated correction, with this reason.
 - A panic inside the run → poll returns `state: failed`, server stays up.
 
 ### Verify
-- [ ] Real extraction of the 11.13.0 test app through the async flow.
+- [x] Real extraction of the 11.13.0 test app through the async flow.
+      (2026-12-06, against the rebuilt container: POST answered `202` in
+      1.4 ms; polls showed `clone → prepare → diff → resolve → describe`;
+      `succeeded` after 36 s. The raw `result` is byte-identical to the Phase
+      1 synchronous capture, 10,433 bytes with `requestId` normalised. Poll
+      auth 401/403/200, unknown job 404, no full job ID in any log, running
+      polls not logged. The three guarded integration tests also pass through
+      the async flow against the real repo.)
 - [ ] Through the Cloudflare hostname (Phase 6), an extraction that takes
       longer than 100 s completes.
+
+*Built 2026-12-06:* `internal/api/jobs.go` on `inflight.go`; every test in the
+Tests list above exists (`jobs_test.go`, `inflight_test.go`), the "same body"
+golden captured from the synchronous handler before the change
+(`internal/api/testdata/golden/`). Real captures for the MERA side:
+`testdata/contract/` (429 not captured yet). Choices this spec left open, and
+the cancellation-rule correction: design notes §9.
 
 ---
 
@@ -322,6 +352,16 @@ Logs are about to become readable over HTTP. Add a test that runs a full
 fake `/extract` with a recognisable PAT and the API key, captures every log
 line, and asserts neither string appears anywhere. If it ever fails, the fix
 is at the log call site, not a filter on `/admin/logs`.
+
+*Built and verified 2026-12-06.* Every test in the list below exists
+(`internal/api/admin_test.go`, `internal/logrotate` `TestOwns`), plus a
+mutation check of the traversal test. Against the rebuilt container: every
+`/admin/*` route answers 401 / 403 / 200 for none / service / admin key; three
+real `/proc/self/environ` traversal shapes give 400; status reports the real
+version, the seven mx versions and 1.1 GiB under `/opt/mx`; a `rid` filter
+returns one extraction's whole lifecycle. Real captures:
+`testdata/contract/admin-*.json`. Decisions (lines 0/-1 → 400, above 5000 →
+clamped) and the rest: design notes §10.
 
 ### Tests
 - Every `/admin/*` route: no key 401, service key 403, admin key 200.
@@ -514,7 +554,9 @@ No inbound port is opened on the router or Windows firewall.
 - [ ] A WAF custom rule (the free plan allows a few): block every path except
       `/health`, `/extract*` and `/admin/*`.
 - [ ] Secrets: `MERA_API_KEY`, `MERA_ADMIN_KEY` and the tunnel token as files in
-      a `secrets/` directory that is git-ignored and `chmod 600`, wired through
+      a `secrets/` directory that is git-ignored and `chmod 600` (**correction,
+      logged 2026-12-06:** `0644` files in a `0700` directory; `0600` makes them
+      unreadable to the container, see design notes §8), wired through
       Docker secrets (`*_FILE` variables). Generate the keys with
       `openssl rand -base64 48`.
 - [ ] Concurrency for the host: set `MERA_MXCLI_CONCURRENCY` and `cpus` to the

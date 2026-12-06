@@ -4,10 +4,7 @@ package api
 import (
 	"bytes"
 	"context"
-	"encoding/json"
-	"log"
 	"net/http"
-	"net/http/httptest"
 	"strings"
 	"sync"
 	"testing"
@@ -40,68 +37,26 @@ func (h *harness) blockClone() (release chan struct{}, calls *int, runCtx *conte
 	return release, calls, runCtx
 }
 
-// waitForWaiters blocks until n callers are waiting on some in-flight run.
-func waitForWaiters(t *testing.T, s *Server, n int) {
-	t.Helper()
-	deadline := time.Now().Add(5 * time.Second)
-	for time.Now().Before(deadline) {
-		s.inflight.mu.Lock()
-		total := 0
-		for _, fl := range s.inflight.m {
-			total += fl.waiters
-		}
-		s.inflight.mu.Unlock()
-		if total == n {
-			return
-		}
-		time.Sleep(5 * time.Millisecond)
-	}
-	t.Fatalf("timed out waiting for %d waiters", n)
-}
-
-type postResult struct {
-	code int
-	body string
-}
-
-func (h *harness) postAsync(ctx context.Context, body string) <-chan postResult {
-	ch := make(chan postResult, 1)
-	go func() {
-		r := httptest.NewRequest(http.MethodPost, "/extract", strings.NewReader(body)).WithContext(ctx)
-		w := httptest.NewRecorder()
-		h.srv.handleExtract(w, r)
-		ch <- postResult{w.Code, w.Body.String()}
-	}()
-	return ch
-}
-
 const reqA = `{"requestId":"A","repoUrl":"https://git.example/x.git","pat":"p1","baseSha":"aaaaaaa","headSha":"bbbbbbb"}`
 const reqB = `{"requestId":"B","repoUrl":"https://git.example/x.git","pat":"p1","baseSha":"aaaaaaa","headSha":"bbbbbbb"}`
 
+// Two identical POSTs get two job IDs and share one run.
 func TestExtract_IdenticalConcurrentRequestsShareOneRun(t *testing.T) {
+	captureLog(t)
 	h := newHarness(t)
 	release, calls, _ := h.blockClone()
 
-	a := h.postAsync(context.Background(), reqA)
-	waitForWaiters(t, h.srv, 1)
-	b := h.postAsync(context.Background(), reqB)
-	waitForWaiters(t, h.srv, 2)
+	_, a := h.start(reqA)
+	h.waitForCalls(calls, 1)
+	_, b := h.start(reqB)
+	if a == b {
+		t.Fatalf("two POSTs got the same job ID %s", a)
+	}
 	close(release)
 
-	for _, res := range []struct {
-		ch   <-chan postResult
-		want string
-	}{{a, "A"}, {b, "B"}} {
-		got := <-res.ch
-		if got.code != http.StatusOK {
-			t.Fatalf("status %d: %s", got.code, got.body)
-		}
-		var resp extractResponse
-		if err := json.Unmarshal([]byte(got.body), &resp); err != nil {
-			t.Fatal(err)
-		}
-		// requestId is per caller even though the body is shared.
-		if resp.RequestID != res.want {
+	for _, res := range []struct{ id, want string }{{a, "A"}, {b, "B"}} {
+		// requestId is per job even though the run is shared.
+		if resp := decodeExtract(t, h.await(res.id)); resp.RequestID != res.want {
 			t.Errorf("requestId = %q, want %q", resp.RequestID, res.want)
 		}
 	}
@@ -124,14 +79,15 @@ func TestExtract_DifferentRequestsDoNotShare(t *testing.T) {
 		"repo": strings.Replace(reqB, "x.git", "y.git", 1),
 	} {
 		t.Run(name, func(t *testing.T) {
+			captureLog(t)
 			h := newHarness(t)
 			release, calls, _ := h.blockClone()
-			a := h.postAsync(context.Background(), reqA)
-			b := h.postAsync(context.Background(), other)
-			waitForWaiters(t, h.srv, 2)
+			_, a := h.start(reqA)
+			_, b := h.start(other)
+			h.waitForCalls(calls, 2)
 			close(release)
-			<-a
-			<-b
+			h.await(a)
+			h.await(b)
 			if *calls != 2 {
 				t.Errorf("CloneBoth ran %d times, want 2", *calls)
 			}
@@ -141,6 +97,7 @@ func TestExtract_DifferentRequestsDoNotShare(t *testing.T) {
 
 // Collapsing is for overlap only; it is not a cache.
 func TestExtract_SequentialIdenticalRequestsRunTwice(t *testing.T) {
+	captureLog(t)
 	h := newHarness(t)
 	h.post(reqA)
 	h.post(reqA)
@@ -149,76 +106,47 @@ func TestExtract_SequentialIdenticalRequestsRunTwice(t *testing.T) {
 	}
 }
 
-// The first caller hanging up must not take the run away from a caller that
-// joined it later.
-func TestExtract_LeaderLeavingDoesNotCancelTheSharedRun(t *testing.T) {
+// The first job being abandoned must not take the run away from a job that
+// joined it later and is still polling.
+func TestExtract_LeaderAbandonedDoesNotCancelTheSharedRun(t *testing.T) {
+	captureLog(t)
 	h := newHarness(t)
+	clock := newFakeClock()
+	h.srv.Clock = clock.now
 	release, calls, runCtx := h.blockClone()
 
-	ctxA, cancelA := context.WithCancel(context.Background())
-	a := h.postAsync(ctxA, reqA)
-	waitForWaiters(t, h.srv, 1)
-	b := h.postAsync(context.Background(), reqB)
-	waitForWaiters(t, h.srv, 2)
+	_, a := h.start(reqA)
+	h.waitForCalls(calls, 1)
+	_, b := h.start(reqB)
 
-	cancelA()
-	if got := <-a; got.code != statusClientClosedRequest {
-		t.Errorf("leader status = %d, want %d", got.code, statusClientClosedRequest)
+	// B polls every 4 minutes, A never does.
+	clock.advance(4 * time.Minute)
+	h.poll(b)
+	clock.advance(2 * time.Minute)
+	h.srv.sweepJobs()
+
+	if w, _ := h.poll(a); w.Code != http.StatusNotFound {
+		t.Errorf("abandoned leader poll = %d, want 404", w.Code)
 	}
 	h.mu.Lock()
 	err := (*runCtx).Err()
 	h.mu.Unlock()
 	if err != nil {
-		t.Fatalf("run context cancelled while a caller still waits: %v", err)
+		t.Fatalf("run context cancelled while a job still polls: %v", err)
 	}
 
 	close(release)
-	if got := <-b; got.code != http.StatusOK {
-		t.Errorf("follower status = %d, want 200: %s", got.code, got.body)
+	if w := h.await(b); w.Code != http.StatusOK {
+		t.Errorf("follower status = %d, want 200: %s", w.Code, w.Body)
 	}
 	if *calls != 1 {
 		t.Errorf("CloneBoth ran %d times, want 1", *calls)
 	}
 }
 
-// With nobody left waiting, the run is cancelled, exactly as a lone
-// caller's disconnect always cancelled its own request.
-func TestExtract_LastCallerLeavingCancelsTheRun(t *testing.T) {
-	h := newHarness(t)
-	_, _, runCtx := h.blockClone()
-
-	ctxA, cancelA := context.WithCancel(context.Background())
-	a := h.postAsync(ctxA, reqA)
-	waitForWaiters(t, h.srv, 1)
-	cancelA()
-	<-a
-
-	deadline := time.Now().Add(5 * time.Second)
-	for {
-		h.mu.Lock()
-		err := (*runCtx).Err()
-		h.mu.Unlock()
-		if err != nil {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("run context never cancelled after its only caller left")
-		}
-		time.Sleep(5 * time.Millisecond)
-	}
-
-	// The slot is free again: a new identical request starts a fresh run
-	// instead of joining the dying one.
-	h.srv.inflight.mu.Lock()
-	n := len(h.srv.inflight.m)
-	h.srv.inflight.mu.Unlock()
-	if n != 0 {
-		t.Errorf("abandoned run still registered (%d entries)", n)
-	}
-}
-
 // The shared run is a plain goroutine, outside net/http's per-request
-// recovery. A panic in it must become a 500, not a dead server.
+// recovery. A panic in it must become a failed job with status 500, not a
+// dead server (see also TestJobs_PanicIsAFailedJob).
 func TestExtract_PanicInSharedRunIsA500(t *testing.T) {
 	captureLog(t)
 	h := newHarness(t)
@@ -261,31 +189,24 @@ func TestExtract_DumpMprWritesIntoTheWorkDir(t *testing.T) {
 // The "joined" line must appear while the shared run is still going, not
 // when it ends: that can be minutes later.
 func TestExtract_JoinIsLoggedBeforeTheRunFinishes(t *testing.T) {
-	captureLog(t) // restores the logger afterwards
-	buf := &syncBuffer{}
-	log.SetOutput(buf) // read while requests still log: needs the lock
+	buf := captureLog(t)
 	h := newHarness(t)
-	release, _, _ := h.blockClone()
+	release, calls, _ := h.blockClone()
 
-	a := h.postAsync(context.Background(), reqA)
-	waitForWaiters(t, h.srv, 1)
-	b := h.postAsync(context.Background(), reqB)
-	waitForWaiters(t, h.srv, 2)
+	_, a := h.start(reqA)
+	h.waitForCalls(calls, 1)
+	_, b := h.start(reqB)
 
-	// waiters hits 2 inside join, just before the log line; give it a moment.
-	deadline := time.Now().Add(5 * time.Second)
-	for !strings.Contains(buf.String(), "extract joined in-flight run") {
-		if time.Now().After(deadline) {
-			t.Fatalf("no joined line while the run is still blocked:\n%s", buf.String())
-		}
-		time.Sleep(5 * time.Millisecond)
+	out := buf.String()
+	if !strings.Contains(out, "joined in-flight run") {
+		t.Fatalf("no joined line while the run is still blocked:\n%s", out)
 	}
-	if !strings.Contains(buf.String(), "(running: clone:") {
-		t.Errorf("joined line should say which stage the run is in:\n%s", buf.String())
+	if !strings.Contains(out, "(running: clone:") {
+		t.Errorf("joined line should say which stage the run is in:\n%s", out)
 	}
 	close(release)
-	<-a
-	<-b
+	h.await(a)
+	h.await(b)
 }
 
 // syncBuffer is a bytes.Buffer safe to read while the logger writes to it.
@@ -298,6 +219,12 @@ func (b *syncBuffer) Write(p []byte) (int, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	return b.buf.Write(p)
+}
+
+func (b *syncBuffer) Len() int {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Len()
 }
 
 func (b *syncBuffer) String() string {

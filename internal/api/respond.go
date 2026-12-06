@@ -31,11 +31,15 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 //     failure already sanitized where it could carry a credential (see
 //     gitops.redact) — that detail is meant to be actionable, not hidden.
 func respondError(w http.ResponseWriter, r *http.Request, status int, err error) {
-	log.Printf("http rid=%s %s %s: %d: %v", requestRID(r), r.Method, r.URL.Path, status, err)
+	log.Printf("http rid=%s %s %s: %d: %v", requestRID(r), r.Method, logPath(r), status, err)
+	writeJSON(w, status, map[string]string{"error": publicErrorMessage(status, err)})
+}
 
-	msg := err.Error()
+// publicErrorMessage is rule 2 above on its own, shared with a failed job's
+// poll body (jobs.go), which must say exactly what the synchronous call said.
+func publicErrorMessage(status int, err error) string {
 	if status >= http.StatusInternalServerError {
-		msg = "internal error"
+		return "internal error"
 	}
-	writeJSON(w, status, map[string]string{"error": msg})
+	return err.Error()
 }

@@ -19,3 +19,7 @@ Dockerfile
 # Never — secrets, even though the current setup keeps them outside this repo entirely
 *.env
 .mera-secrets.sh
+
+# API keys. Mounted at run time as Docker secrets; in the build context they
+# would be copied by `COPY . .` and kept in the build cache.
+secrets/

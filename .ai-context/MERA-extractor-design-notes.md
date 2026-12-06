@@ -341,3 +341,72 @@ Recording these so they read as decisions rather than oversights:
 7. ~~**`mxcli.Version` returns a sentence** (§4). Should return `v0.19.0`.~~ **Fixed 2026-12-06.**
 
 8. **The `mx` calls in `/extract` run sequentially** — two `PrepareMpr`, then `Diff`, then two `ResolveQualifiedNames`: five .NET process startups back to back, and the measured 35s is mostly them. Both sides of `PrepareMpr` and of `ResolveQualifiedNames` are independent and could run concurrently, roughly halving the `mx` portion. Left sequential until a timing measurement says it matters; `internal/mx` has no semaphore, so this is free to parallelise when it does.
+9. **`respondError` hides 502 detail, contrary to its own comment** (found 2026-12-06). The comment in `respond.go` says *"4xx and 502 stay verbatim"* because a git failure is upstream and already PAT-redacted, but the code replaces every status ≥ 500 with `"internal error"`, 502 included. Seen for real: a `/extract` against a non-existent repo answered `502 {"error":"internal error"}`. Either the comment or the `>=` is wrong. Decide which before MERA's error handling starts depending on the text.
+
+---
+
+## 8. Authentication (stage 9 Phase 2, 2026-12-06)
+
+Spec and test list: `MERA-stage9.md` Phase 2. This section records the shape and the choices the spec left open.
+
+**Two packages.** `internal/auth` answers "which scopes does this request carry": `Scope`, the `Authenticator` interface, `StaticKeys`, and `Load` (env → `Config`). It knows no routes. `internal/api/auth.go` maps scopes onto routes: `requireScope` per route, and `optionalAuth` for `GET /health` only. Phase 7's `entraJWT` goes into `internal/auth` behind the same interface; `internal/api` should not change.
+
+**Per route, never global.** Every route in `Routes()` names its scope. A new route without `requireScope` is visibly open in that one function, rather than silently open because nobody added it to an allow-list.
+
+**Fail closed, three ways.**
+- At startup: no keys and no `MERA_AUTH_DISABLED=true` → `auth.Load` errors and `main` exits. A `*_FILE` that is set but unreadable is an error, *not* a fallback to the plain variable. `MERA_AUTH_DISABLED=yes` (anything `strconv.ParseBool` rejects) is an error, not "off".
+- In code: a `Server` whose `Auth` is nil uses `denyAll`, which rejects every key. Tests that are not about authentication set `auth.AllowAll()` explicitly.
+- In compose: no `secrets/` files → compose will not start the container. Unreadable files → the extractor exits with `permission denied` (seen for real, below).
+
+**Choices the spec left open:**
+- **The two keys must differ.** Identical keys would make the service key, which MERA sends on every reviewer action, an admin key.
+- **The admin key does not carry Extract.** It opens `/admin/*` and the full `/health`, nothing else. Admin key on `/extract` → 403.
+- **A wrong key on `/health` is a 401**, not the short answer. The caller that sends a key is MERA, and a key MERA got wrong should fail on its first health check, not as a puzzling short `/health` followed by 401s on every `/extract`.
+- **Keyless `/health` still computes the real status**, so the Docker healthcheck still goes unhealthy when it should; only the output is cut to `{"status":…}`.
+- **What 401 vs. 403 vs. the log say.** Body is always the `respondError` shape, `{"error":"unauthorized"}` or `{"error":"forbidden"}`. The access log's `←` line carries `auth=ok|disabled|none|missing|invalid|forbidden` and `scope=`; `missing` = no header, `invalid` = anything else that fails (wrong scheme, empty, wrong key). `cfip=` is added on 401/403 only when `MERA_TRUST_CF=true`, parsed as an IP and logged as `invalid` otherwise.
+
+**Docker secret file modes. Correction, logged 2026-12-06** against `MERA-stage9.md` Phase 6, which says the secret files are `chmod 600`. Without swarm, compose bind-mounts a file secret with its **host** owner and mode, and the `uid`/`mode` options are ignored. A `0600` file owned by the host user is unreadable for the container's uid 10001. Tested: the container restart-looped with `open /run/secrets/mera_api_key: permission denied` (and, correctly, did not start without auth). `scripts/new-api-keys.sh` therefore makes the files `0644` inside a `0700` `secrets/` directory: other host users cannot reach them, and the container can read its mounted copy.
+
+**Local runs.** `.env` points `MERA_API_KEY_FILE`/`MERA_ADMIN_KEY_FILE` at the same `secrets/` files, so `go run .` from the repo root runs with auth on. The integration tests call handlers directly and need no key.
+
+---
+
+## 9. Async `/extract` (stage 9 Phase 3, 2026-12-06)
+
+Spec, contract and why: `MERA-stage9.md` Phase 3 (Cloudflare closes a request with no response headers after 100 s). Code: `internal/api/jobs.go` on top of `inflight.go`.
+
+**Shape.** `POST /extract` validates (a bad body is still a synchronous 400), then joins or starts a flight and answers `202 {jobId, requestId, state, statusUrl}` with a `Location` header. A job is a random handle onto a flight: two identical POSTs get two job IDs and one run, so the dedupe and the "credentials are part of the key" rule (`extractKey`) are unchanged. `GET /extract/{jobId}` answers `running` (with `stage` from the `stageTimer` and `elapsedMs`), `succeeded` (`result` is the old 200 body, byte for byte, with the job's own `requestId`), `failed` (`status` is the old HTTP status, `error` the old `{error}` body under the same 5xx masking rule, via `publicErrorMessage`), or 404.
+
+**The cancellation rule changed. Correction, logged 2026-12-06.** Until now (only written down in `inflight.go`'s comments): *a shared run is cancelled when the last HTTP caller waiting on it hangs up.* With polling no caller waits. **New rule: a job not polled for `MERA_JOB_ABANDON_AFTER` (5m) is dropped; when the last job on a run is dropped, the run is cancelled** (`extractFlights.leave`). Every poll renews the job. A finished job stays readable for `MERA_JOB_TTL` (30m) from the end of the run; polling it does not extend that. Both limits are checked on every poll as well as by a background sweep, so a late poll gets 404 exactly at the limit, not up to a sweep interval later. A dropped run frees its `MERA_MAX_JOBS` slot at once.
+
+**Choices the spec left open:**
+- **The escape hatch is a job too.** "One contract" leaves no room for a synchronous `units`/`modules` path. It gets a flight key of its own (`naive:<jobId>`), so it is never shared and still counts against `MERA_MAX_JOBS`.
+- **The cap counts runs, not jobs.** Joining a run that is already going costs nothing, so a POST identical to a running one is accepted even at the cap. Only starting a new run returns `429`, with `Retry-After: 30`.
+- **Logging moved off the POST.** The POST's `←` line carries the request facts and `job=`. The run writes its own `extract done status=… path=… changeUnits=… stages=…` line under the starting request's `rid`, plus an unquoted `extract error: <status>: <err>` line on failure, which is what `respondError` used to log. A poll that only says `running` is not logged (`isJobPoll`, the same mechanism as the healthcheck's quiet probe); the finishing poll, a 404 and any auth failure are.
+- **The job ID never reaches a log in full.** `shortJobID` (prefix plus 8 hex) everywhere, including the request path on the `→`/`←` lines and in `respondError`'s line (`logPath`). Found by the test, not by reading: the first version logged the full ID through the URL path.
+- **Flights use the Server's clock** (`Server.Clock`, tests only), so expiry is tested with a fake clock instead of sleeps.
+
+**How "same body as before" was proven.** Golden bodies were captured from the synchronous handler *before* the change (`internal/api/testdata/golden/`, four scenarios including HTML-escaped MDL and two error statuses), and `TestJobs_ResultMatchesTheOldSyncBody` holds the async result to them. For real: an async extraction of `13677c2 → c340a97` against the container gives a `result` byte-identical to the Phase 1 synchronous capture (10,433 bytes, `requestId` normalised). The test helper `h.post` is now POST + poll, so every older extract test runs through the async path too; the three guarded integration tests pass that way against the real repo.
+
+**Real captures** for the Mendix side: `testdata/contract/`.
+
+---
+
+## 10. Admin read endpoints (stage 9 Phase 4, 2026-12-06)
+
+Spec: `MERA-stage9.md` Phase 4. Code: `internal/api/adminstatus.go`, `adminjobs.go`, `adminlogs.go`; every route needs the admin key.
+
+**The file-name rule is logrotate's own, run backwards.** `logrotate.Writer.Owns(name)` parses a candidate into a date and an iterator and accepts it only if `nameFor` renders exactly the same string back. So the allow-list is the naming rule itself, not a regex that could drift from it, and anything non-canonical fails: separators, `..`, `+1` or `01` iterators (which `strconv.Atoi` alone would accept), impossible dates. A name is used only after `Owns`, then joined to the log dir; nothing is cleaned or resolved. Mutation-checked: with the check disabled, the traversal test reads the planted secret outside the log dir. Live: `../../../proc/self/environ` in every shape the spec lists gives 400; a `%2e%2e` path segment is cleaned by the mux and never reaches a handler.
+
+**Choices the spec left open:**
+- **`lines`:** default 500. Not a whole number, or below 1 → 400. Above 5000 → clamped to 5000. Asking for "a lot" has an obvious meaning; zero or a negative count has none.
+- **Filters:** `rid` must look like a request ID (`sanitizeRID`) and matches the logged token `rid=<id> ` exactly (with the space, so `abc` does not match `abcdef`). `contains` is a plain substring, at most 200 bytes. With a filter, `lines` counts matching lines.
+- **`truncated`** means the read stopped at `lines` before reaching the start of the file.
+- **An incomplete last line is returned**: it is a record still being written, the newest thing in the log.
+- **The tail reads backwards in 64 KB chunks**, so a 10 MB file costs a few reads for an unfiltered tail. A filter that matches nothing scans the file once, still chunked (11 ms for the real 33 KB file).
+- **No file logging** (`MERA_LOG_FILE` unset): the three log routes answer 404, and status leaves out `disk.logs`.
+- **`/admin/status`:** `mxcli.installed` is just the active version until Phase 5 puts mxcli on a volume; `jobs.extractQueued` is always 0 (there is no queue, past `MERA_MAX_JOBS` a POST gets 429); `disk.work.path` is this instance's workspace dir under `/work`. The `/opt/mx` walk is cached 60 s, as specified.
+- **`extractor.version`** comes from `-ldflags -X main.version=$GIT_SHA` (Dockerfile build arg, passed by compose; `.git` is not in the build context), and for a local `go build` from Go's own VCS stamp. Build with `GIT_SHA=$(git rev-parse --short HEAD) docker compose up -d --build`, or it reads `unknown`.
+- **Admin job store** keeps the last 50, but never drops a queued or running job to make room. Phase 4 has no producers, so `adminJobStore.add` shows in deadcode until Phase 5 uses it.
+
+**Redaction check:** `TestAdmin_LogsNeverHoldThePATOrTheKey` runs a full async `/extract`, succeeding and failing, with a recognisable PAT in the body and in the repo URL, plus the service key and a mistyped key, and asserts no 12-byte window of any of them reaches the log. It passed without changes to any log call site.

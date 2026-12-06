@@ -59,11 +59,11 @@ func withAccessLog(next http.Handler) http.Handler {
 		r = r.WithContext(context.WithValue(r.Context(), reqLogKey, rl))
 		w.Header().Set(requestIDHeader, rid)
 
-		// A probe's "→" line is held back until we know whether it's worth
-		// printing at all; see isProbe. Every other request logs on arrival,
-		// so a long /extract is visible while it's still running.
-		probe := isProbe(r)
-		arrival := fmt.Sprintf("http rid=%s → %s %s %s", rid, r.Method, r.URL.Path, callerFields(r))
+		// A probe's or a job poll's "→" line is held back until we know
+		// whether it's worth printing at all; see isProbe and isJobPoll.
+		// Every other request logs on arrival.
+		probe := isProbe(r) || isJobPoll(r)
+		arrival := fmt.Sprintf("http rid=%s → %s %s %s", rid, r.Method, logPath(r), callerFields(r))
 		if !probe {
 			log.Print(arrival)
 		}
@@ -81,7 +81,7 @@ func withAccessLog(next http.Handler) http.Handler {
 				status = http.StatusOK // handler wrote nothing; net/http sends 200
 			}
 			line := fmt.Sprintf("http rid=%s ← %s %s status=%d dur=%s bytes=%d",
-				rid, r.Method, r.URL.Path, status, time.Since(start).Round(time.Millisecond), rec.bytes)
+				rid, r.Method, logPath(r), status, time.Since(start).Round(time.Millisecond), rec.bytes)
 			if f := rl.joined(); f != "" {
 				line += " " + f
 			}
@@ -132,8 +132,29 @@ func isProbe(r *http.Request) bool {
 	return ip != nil && ip.IsLoopback()
 }
 
+// logPath is the request path as the log shows it: a job poll's ID is cut
+// to shortJobID. The full ID is the only thing that unlocks a result, and
+// the log is about to be readable over /admin/logs (Phase 4).
+func logPath(r *http.Request) string {
+	if id, ok := strings.CutPrefix(r.URL.Path, "/extract/"); ok {
+		return "/extract/" + shortJobID(id)
+	}
+	return r.URL.Path
+}
+
+// isJobPoll reports whether r polls an /extract job. MERA polls every few
+// seconds for as long as a run takes, which would bury everything else in a
+// size-capped log. A poll that only says "still running" is marked routine
+// (jobs.go) and not logged; the poll that sees the job finish, a 404, an
+// auth failure or a panic is logged in full. Unlike isProbe this does not
+// need loopback: the outcome, not the caller, decides what is routine, and a
+// rejected poll is never routine.
+func isJobPoll(r *http.Request) bool {
+	return r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/extract/")
+}
+
 // markRoutine tells the access log that this request's outcome is
-// uneventful. Only probes (isProbe) act on it: such a request is then not
+// uneventful. Only probes (isProbe) and job polls (isJobPoll) act on it: such a request is then not
 // logged at all. A handler calls it only for its healthy path, so a degraded
 // /health, a non-200 or a panic is still logged in full, both lines.
 func markRoutine(r *http.Request) {

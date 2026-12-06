@@ -77,5 +77,22 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 		markRoutine(r) // a healthy container probe is then not logged; see isProbe
 	}
 	annotate(r, "health", resp.Status, "mxVersions", len(resp.MxVersions), "warnings", len(resp.Warnings))
+
+	// Without a key, the status and nothing else. The status is computed the
+	// same way either way, so a keyless probe still goes "degraded" when it
+	// should.
+	//
+	// ▶ Why: Docker's healthcheck and Cloudflare need something keyless, but
+	// the version list, the mxcli version and the resolved MxRoot are
+	// reconnaissance for anyone else (MERA-stage9.md Phase 2).
+	if len(requestScopes(r)) == 0 {
+		writeJSON(w, http.StatusOK, healthStatusOnly{Status: resp.Status})
+		return
+	}
 	writeJSON(w, http.StatusOK, resp)
+}
+
+// healthStatusOnly is /health's answer to a caller without a key.
+type healthStatusOnly struct {
+	Status string `json:"status"`
 }

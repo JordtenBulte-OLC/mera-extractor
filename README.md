@@ -17,12 +17,23 @@ so the Mendix app on Windows reaches it at **http://localhost:8081**.
 # start Docker if it isn't running yet (Docker Engine inside WSL)
 sudo service docker start
 
+# once: create the two API keys (secrets/, git-ignored). Without them the
+# container refuses to start.
+scripts/new-api-keys.sh
+
 # build (if needed) and start in the background
 docker compose up -d --build     # drop --build to reuse the existing image
 
 # check it's up — from Ubuntu, or from a browser/PowerShell on Windows
-curl http://localhost:8081/health
+curl http://localhost:8081/health                  # {"status":"ok"} only
+curl -H "Authorization: Bearer $(cat secrets/mera_api_key)" http://localhost:8081/health   # full body
 ```
+
+Every endpoint except a keyless `GET /health` needs `Authorization: Bearer <key>`:
+the service key (`secrets/mera_api_key`) for `POST /extract`, the admin key
+(`secrets/mera_admin_key`) for `/admin/*`. MERA needs the service key. For a
+local run without keys set `MERA_AUTH_DISABLED=true`, never on a machine
+reachable from outside. Details: `.ai-context/MERA-stage9.md` Phase 2.
 
 Day-to-day:
 

@@ -93,6 +93,8 @@ Today this is mitigated only by the deployment being a laptop. Note the asymmetr
 **Decision needed: token middleware now, or after the Mendix side exists?**
 This report argues **now**, for three reasons. It is small (one `http.Handler` wrapper, a constant-time compare, an env var). It is the cheapest moment — `JA_RequestExtraction` does not exist yet, so there is no caller to migrate. And §4 ends with an explicit promise to users about what happens to their credential; shipping the sidecar without the transport control that promise depends on makes the Consent text inaccurate rather than merely incomplete.
 
+> **Correction, logged 2026-12-06:** done in stage 9 Phase 2, with two keys rather than one `MERA_AUTH_TOKEN` (service and admin, so a leaked service key cannot administer the box), and `/health` keyless but reduced to its status. See `MERA-stage9.md` Phase 2 and design notes §8.
+
 A minimal first step that closes the whole surface: a shared bearer token from `MERA_AUTH_TOKEN`, rejected with `401` when absent or mismatched, exempting only `GET /health`. mTLS is the §3.1 target and can follow at deployment time; a bearer token over TLS terminated at the ingress is a legitimate stopping point and is what §14.6 already settled for the BP app's own service identity.
 
 ### 2.3 Decision 2 (MPRv2 only) is not enforced

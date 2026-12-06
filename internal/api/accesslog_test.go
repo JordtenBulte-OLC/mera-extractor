@@ -2,8 +2,8 @@
 package api
 
 import (
-	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"log"
 	"net/http"
@@ -16,14 +16,16 @@ import (
 )
 
 // captureLog redirects the standard logger for the duration of the test.
-func captureLog(t *testing.T) *bytes.Buffer {
+// A syncBuffer, not a bytes.Buffer: since /extract became a job, runs log
+// from their own goroutine while the test reads.
+func captureLog(t *testing.T) *syncBuffer {
 	t.Helper()
-	var buf bytes.Buffer
+	buf := &syncBuffer{}
 	prevOut, prevFlags := log.Writer(), log.Flags()
-	log.SetOutput(&buf)
+	log.SetOutput(buf)
 	log.SetFlags(0)
 	t.Cleanup(func() { log.SetOutput(prevOut); log.SetFlags(prevFlags) })
-	return &buf
+	return buf
 }
 
 func TestAccessLog_StartAndEndLinesShareRID(t *testing.T) {
@@ -40,13 +42,20 @@ func TestAccessLog_StartAndEndLinesShareRID(t *testing.T) {
 	if rid == "" {
 		t.Fatal("no X-Request-Id on the response")
 	}
+	var acc extractAccepted
+	json.Unmarshal(w.Body.Bytes(), &acc)
+	h.await(acc.JobID)
+
+	// The POST's own lines, then the run's "extract done" line under the
+	// same rid: since Phase 3 the POST answers 202 before the run ends.
 	out := buf.String()
 	for _, want := range []string{
 		"http rid=" + rid + " → POST /extract",
 		`ua="mera-test/1"`,
 		"http rid=" + rid + " extract started requestId=req-1",
-		"http rid=" + rid + " ← POST /extract status=200",
-		"requestId=req-1", "base=aaaaaaa", "head=bbbbbbb", "path=diff", "changeUnits=",
+		"http rid=" + rid + " ← POST /extract status=202",
+		"requestId=req-1", "base=aaaaaaa", "head=bbbbbbb",
+		"http rid=" + rid + " extract done status=200", "path=diff", "changeUnits=",
 	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("log missing %q\n%s", want, out)
@@ -61,16 +70,13 @@ func TestAccessLog_NeverLogsCredentials(t *testing.T) {
 		return gitops.CloneBothResult{}, errors.New("auth failed")
 	}
 
-	r := httptest.NewRequest(http.MethodPost, "/extract", strings.NewReader(
-		`{"repoUrl":"https://bob:urlsecret@git.example/x.git","username":"bob","pat":"patsecret","baseSha":"a","headSha":"b"}`))
-	w := httptest.NewRecorder()
-	h.srv.Routes().ServeHTTP(w, r)
+	h.post(`{"repoUrl":"https://bob:urlsecret@git.example/x.git","username":"bob","pat":"patsecret","baseSha":"a","headSha":"b"}`)
 
 	out := buf.String()
 	if strings.Contains(out, "patsecret") || strings.Contains(out, "urlsecret") {
 		t.Fatalf("credential leaked into log:\n%s", out)
 	}
-	if !strings.Contains(out, "user=bob") || !strings.Contains(out, "status=502") {
+	if !strings.Contains(out, "user=bob") || !strings.Contains(out, "extract done status=502") {
 		t.Errorf("expected caller identity and status in log:\n%s", out)
 	}
 }
