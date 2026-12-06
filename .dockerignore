@@ -1,5 +1,12 @@
 logs/
 .git
+
+# Host-side copies for local runs and integration tests. The image fetches its
+# own mx binaries in the mx-fetch stage, so these were dead weight: 1.9 GB and
+# 217 MB sent with every build and cached by `COPY . .` each time, which grew
+# the build cache past 100 GB (found 2026-12-06).
+.mx-binaries/
+.local/
 .gitignore
 *.md
 cache
