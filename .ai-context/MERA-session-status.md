@@ -10,7 +10,9 @@ Last substantive update: 2026-12-06. **Domain models and project-level documents
 |---|---|
 | `MERA-redesign-architecture.md` | The design spine (rev 2). All six decisions, all five agent definitions, the finding schema, the domain model, phasing. |
 | `MERA-implementation-manual.md` | The build guide. §1.3 (mx version matrix + Dockerfile), §1.4 (the frozen `/extract` REST contract), §1.5 (the 14-step extraction algorithm). **Parts 2–9 are the entire, still-unbuilt Mendix side** — that is where the work goes next. |
-| `MERA-stage8.md` | The completed record of Stage 8: the proving run, confirmed `mx` tool facts, the named failure modes, and what each step landed. |
+| `MERA-stage9.md` | The active stage: hosting, authentication and admin endpoints. Phase checklists with Build/Verify items. |
+
+`MERA-stage8.md`, the completed record of Stage 8 (the proving run, confirmed `mx` tool facts, the named failure modes, what each step landed), was removed on 2026-12-06 once Stage 9 started. Its conclusions live in the design notes. The full text is in git: `git show d5f329d:.ai-context/MERA-stage8.md`. Links to it below and in other docs point there.
 | `MERA-extractor-design-notes.md` | Why the extractor's Go code is shaped the way it is. Package split, concurrency, mxcli/git gotchas, the `/extract` pipeline. No source listings — the repo is the source of truth for code. |
 
 ---
@@ -19,7 +21,7 @@ Last substantive update: 2026-12-06. **Domain models and project-level documents
 
 **The extractor sidecar is feature-complete for its first real job.** A Go HTTP service with `GET /health` and `POST /extract`. (`POST /describe` and `POST /clone` were removed on 2026-12-06 in stage 9 Phase 1: unused by MERA and the riskiest endpoints to expose.) `POST /extract` now does **real change detection**: it clones two commits as git worktrees, diffs them with `mx diff`, resolves each changed unit's GUID to a qualified name via `mx dump-mpr`, renders before/after MDL for only the changed units via `mxcli describe`, and adds per-file text diffs for `javasource`/`theme`/`deployment`/`*.json`.
 
-Proven on 2026-08-23 against the real repo: **2 change units instead of 1,037**, both named, both with real MDL, in 35 seconds. Full output in `MERA-stage8.md` §1.
+Proven on 2026-08-23 against the real repo: **2 change units instead of 1,037**, both named, both with real MDL, in 35 seconds. Full output in `MERA-stage8.md` §1 *(removed, in git at `d5f329d`)*.
 
 **The naive full-enumeration path still exists** behind the explicit `units`/`modules` escape hatch, running against the head worktree and returning the pre-Stage-8 response shape unchanged.
 
@@ -36,7 +38,7 @@ Proven on 2026-08-23 against the real repo: **2 change units instead of 1,037**,
 **The Mendix side is the whole remaining project.** Manual Parts 2 onward. Two things worth doing first:
 
 1. **Manual §M2 — the Anthropic SDK smoke test.** A twenty-minute job that de-risks the entire Java side. Nothing depends on it, so it can happen in parallel with anything.
-2. **Cheap Stage 8 follow-ups**, each one integration run (see `MERA-stage8.md` §6):
+2. **Cheap Stage 8 follow-ups**, each one integration run (from `MERA-stage8.md` §6 *(removed, in git at `d5f329d`)*; the two contract items from that list are under §3 "Not blocking"):
    - ~~A commit pair touching a **page** settles whether `mx diff` speaks `Forms$Page` or `Pages$Page`~~ — **settled 2026-10-22: `Forms$Page`.** Dead `Pages$` keys deleted 2026-12-06.
    - A commit pair touching **javasource** proves `textDiffs` end to end — it has never returned a non-empty result from the real repo.
    - ~~`mxcli.Version` should return `v0.19.0`, not `"mxcli version v0.19.0 (2026-08-21T13:13:26Z)\n"`.~~ Done 2026-12-06.
@@ -100,7 +102,7 @@ Empirical by nature; nothing here can be reasoned out from documentation. Doesn'
 - **No validated pair touches `javasource` or edits an entity** — the `textDiffs` follow-up in §2 and open item 1 in §3.
 - **MERA's own app** (`cf4fd06d-…`, Mendix 11.12.x) is a second real repo; the `.env` PAT cannot read it.
 - **Known-good commit:** `02bb30548e869706ee856a340e26354e5760e0d0`.
-- **Avoid:** any commit capturing a Studio Pro version upgrade *in progress*. Note this is NOT the same as an app that merely contains a `Projects$ProjectConversion` unit — this app does, and diffs fine. See `MERA-stage8.md` §3.
+- **Avoid:** any commit capturing a Studio Pro version upgrade *in progress*. Note this is NOT the same as an app that merely contains a `Projects$ProjectConversion` unit — this app does, and diffs fine. See `MERA-stage8.md` §3 *(removed, in git at `d5f329d`)*.
 - **Local clone for manual poking:** `~/mera/mera-repo`, with `git worktree add` checkouts at `/tmp/mera-base` and `/tmp/mera-head`.
 
 ---

@@ -12,7 +12,7 @@ Stage history in one line each:
 | 5 | Restructured into `internal/` packages; added `/clone` and `/extract` (naive full enumeration) | landed |
 | 6 | Per-request worker pool for `/extract` | **superseded by 7** |
 | 7 | Global subprocess concurrency cap in `internal/mxcli` | landed, race-tested |
-| 8 | Real change detection via `mx diff` | **landed**, verified end to end against the real repo — see `MERA-stage8.md` |
+| 8 | Real change detection via `mx diff` | **landed**, verified end to end against the real repo — see `MERA-stage8.md` *(removed; in git: `git show d5f329d:.ai-context/MERA-stage8.md`)* |
 | 9 | Hosting, authentication, admin endpoints | in progress — see `MERA-stage9.md` |
 
 > **Correction, logged 2026-12-06.** `/describe` (stage 1–4) and `/clone` (stage 5) were **removed in stage 9**, together with `gitops.Clone`, which only `/clone` called. Why: MERA only ever calls `POST /extract` and `GET /health`; the other two were development leftovers and the riskiest endpoints to expose once the extractor becomes reachable from the internet. An endpoint nobody calls cannot be tested by real use, and one behind a key is still one key leak away from being a free git-clone service (`MERA-stage9.md` Phase 1). `mxcli.Describe` stays; `/extract` uses it. The service now serves only `GET /health` and `POST /extract`.
@@ -217,7 +217,7 @@ It also logs `INTEGRATION: <repo>  <base>..<head>` on entry, so `-v` shows which
 
 ## 6. The `/extract` pipeline
 
-`handleExtract` runs: `CloneBoth` → `PrepareMpr` per side → version-matched binary → `Diff` → `ResolveQualifiedNames` per side → plan → targeted describe → `TextDiffs` → respond. Files: `internal/api/extract.go` and `internal/api/deps.go`, ~35 tests at 93.5% statement coverage, green under `-race`, and verified end to end against the real Team Server repo (see `MERA-stage8.md` §1).
+`handleExtract` runs: `CloneBoth` → `PrepareMpr` per side → version-matched binary → `Diff` → `ResolveQualifiedNames` per side → plan → targeted describe → `TextDiffs` → respond. Files: `internal/api/extract.go` and `internal/api/deps.go`, ~35 tests at 93.5% statement coverage, green under `-race`, and verified end to end against the real Team Server repo (see `MERA-stage8.md` §1, *(removed, in git at `d5f329d`)*).
 
 ### The `Deps` seam
 

@@ -366,7 +366,8 @@ Content-Type: application/json
     comma-separated list in one call — no need to invoke dump-mpr once per
     type. Module is just $QualifiedName's prefix before the first ".".
     Note some units carry $ID with no $QualifiedName at all and must be
-    synthesized from the container chain — see MERA-stage8.md §2.
+    synthesized from the container chain — see MERA-stage8.md §2
+    (removed; in git: git show d5f329d:.ai-context/MERA-stage8.md).
 8.  parse diff.json + the dump-mpr resolution → list of (qualifiedName,
     module, unitType, changeKind)
 9.  for each changed unit, in a worker pool of ~8:
@@ -387,7 +388,7 @@ Content-Type: application/json
 14. finally: shred the credential file, rm -rf /work/<requestId>
 ```
  
-**Step 7a.** `mx diff` alone doesn't give you enough to call `mxcli describe` — its `id` field is an internal GUID, not a qualified name. `mx dump-mpr` resolves it in one step, using the same official tool family rather than any workaround (an earlier investigation found `id` also maps to a raw `.mxunit` BSON file at `mprcontents/<id[0:2]>/<id[2:4]>/<id>.mxunit` — deliberately NOT used: it's Mendix's undocumented proprietary application of BSON, and `dump-mpr`'s supported JSON export reads the identical data). Full design and the Go package shape this maps to (`internal/mx`) is in `MERA-stage8.md`.
+**Step 7a.** `mx diff` alone doesn't give you enough to call `mxcli describe` — its `id` field is an internal GUID, not a qualified name. `mx dump-mpr` resolves it in one step, using the same official tool family rather than any workaround (an earlier investigation found `id` also maps to a raw `.mxunit` BSON file at `mprcontents/<id[0:2]>/<id[2:4]>/<id>.mxunit` — deliberately NOT used: it's Mendix's undocumented proprietary application of BSON, and `dump-mpr`'s supported JSON export reads the identical data). Full design and the Go package shape this maps to (`internal/mx`) is in `MERA-stage8.md` *(removed; in git: `git show d5f329d:.ai-context/MERA-stage8.md`)*, with the lasting conclusions in `MERA-extractor-design-notes.md` §6.
  
 **Step 12, the token estimate.** MDL is dense, structured, and low-entropy — roughly 3.5–3.8 characters per token, versus ~4 for English prose. Measure it on your own corpus once and hardcode the constant. It only needs to be right enough for batching decisions; Mendix will get exact counts back from the API anyway.
  

@@ -10,7 +10,7 @@ import (
 
 // mkBinary creates <root>/<version>/modeler/mx as a stub file, mirroring
 // the real /opt/mx/<version>/modeler/mx layout confirmed via the Docker
-// build (see MERA-stage8-plan.md Step 1) — NOT <root>/<version>/mx.
+// build (see MERA-implementation-manual.md §1.3) — NOT <root>/<version>/mx.
 func mkBinary(t *testing.T, root, version string) {
 	t.Helper()
 	dir := filepath.Join(root, version, "modeler")

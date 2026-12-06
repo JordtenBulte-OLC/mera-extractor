@@ -5,6 +5,8 @@ Date: 2026-08-30 · Status: analysis, no code changed · Author: Jord + Claude
 
 > **How to read this.** §2–§5 are gaps: the architecture asks for something the extractor does not do. §6 is the other half — things the extractor *does* that no design document describes. Divergence in §6 is not automatically wrong; several items there are better than what the docs specify. But an undocumented good decision decays into an unexplained one, and this project has already paid for that twice (see `MERA-stage8.md` §3).
 >
+> *`MERA-stage8.md` was removed on 2026-12-06. Every reference to it below is to the copy in git: `git show d5f329d:.ai-context/MERA-stage8.md`.*
+>
 > Every `file:line` was checked against the working tree at commit `6818e2b`. Every § citation was read, not recalled. Findings the docs **already** list as known-deferred are labelled `[known]` so this report is not re-reporting `MERA-stage8.md` §6 as news.
 
 ---

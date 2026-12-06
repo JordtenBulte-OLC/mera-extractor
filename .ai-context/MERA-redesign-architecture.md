@@ -1086,7 +1086,7 @@ Assume competence.
 Install the four modules from §3.2 into MERA at Studio Pro 11.12+. Get `anthropic-java` resolving as a managed dependency, deployed to the free node, making one live call with `output_config.format` and returning schema-valid JSON. Compile the real §8 schema against the caps in §8.2. Nothing downstream is worth building until this works, because it is now the entire model path.
 
 **Phase 1 — Prove the pipeline (the risky part first)** ✅ *complete*
-Extractor sidecar only. Given a repo URL, PAT and two SHAs, produce `ChangeUnit[]` + the Tier 1 reference graph. Validated against the real Team Server repo — see `MERA-stage8.md`.
+Extractor sidecar only. Given a repo URL, PAT and two SHAs, produce `ChangeUnit[]` + the Tier 1 reference graph. Validated against the real Team Server repo — see `MERA-stage8.md` *(removed; in git: `git show d5f329d:.ai-context/MERA-stage8.md`)*.
 
 **Phase 2 — Single layer, end to end**
 Mendix app: repo registration, credential storage, run wizard, the §5.3a queues, `JA_InvokeAgent` as the GenAI Commons connector, Layer 1 only with the guideline cache, finding storage, basic report. Get one layer genuinely good before adding two more. Build the two-queue decomposition here even though only Layer 1 exists — retrofitting it later means reshaping every task.
