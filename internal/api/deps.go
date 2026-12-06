@@ -34,9 +34,11 @@ type Deps struct {
 	Diff                  func(ctx context.Context, bin mx.Binary, basePath, headPath, outPath string) (mx.DiffResult, error)
 	ResolveQualifiedNames func(ctx context.Context, bin mx.Binary, mprPath, outDir string, unitTypes []string, wantIDs map[string]bool) (map[string]mx.ResolvedUnit, error)
 
-	Describe     func(ctx context.Context, req mxcli.DescribeRequest) (string, error)
-	ListUnits    func(ctx context.Context, mprPath, unitType, module string) ([]mxcli.UnitSummary, error)
-	MxcliVersion func(ctx context.Context) (string, error)
+	Describe           func(ctx context.Context, req mxcli.DescribeRequest) (string, error)
+	ListUnits          func(ctx context.Context, mprPath, unitType, module string) ([]mxcli.UnitSummary, error)
+	MxcliVersion       func(ctx context.Context) (string, error)
+	MxcliStorageFormat func(ctx context.Context, mprPath string) (string, error)
+	NavigationProfiles func(ctx context.Context, mprPath string) ([]string, error)
 }
 
 // withDefaults returns a copy with every unset field pointing at the real
@@ -82,6 +84,12 @@ func (d Deps) withDefaults() Deps {
 	}
 	if d.MxcliVersion == nil {
 		d.MxcliVersion = mxcli.Version
+	}
+	if d.MxcliStorageFormat == nil {
+		d.MxcliStorageFormat = mxcli.StorageFormat
+	}
+	if d.NavigationProfiles == nil {
+		d.NavigationProfiles = mxcli.NavigationProfiles
 	}
 	return d
 }

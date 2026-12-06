@@ -33,6 +33,32 @@ func TestResolveFromTree_DirectQualifiedName(t *testing.T) {
 	}
 }
 
+// A custom blob document's kind is only in customDocumentType. Shape and
+// values are from a real dump-mpr export (mx 11.13.0, 2026-12-06), trimmed.
+func TestResolveFromTree_CarriesCustomDocumentType(t *testing.T) {
+	tree := map[string]any{"units": []any{
+		map[string]any{
+			"$ID":                "agent-1",
+			"$Type":              "CustomBlobDocuments$CustomBlobDocument",
+			"$QualifiedName":     "Probe.Summ",
+			"customDocumentType": "agenteditor.agent",
+		},
+		map[string]any{
+			"$ID":            "mf-1",
+			"$Type":          "Microflows$Microflow",
+			"$QualifiedName": "Probe.ACT",
+		},
+	}}
+	found := resolveFromTree(tree, map[string]bool{"agent-1": true, "mf-1": true})
+
+	if got := found["agent-1"].CustomDocumentType; got != "agenteditor.agent" {
+		t.Errorf("CustomDocumentType = %q, want agenteditor.agent", got)
+	}
+	if got := found["mf-1"].CustomDocumentType; got != "" {
+		t.Errorf("a normal document has no CustomDocumentType, got %q", got)
+	}
+}
+
 func TestResolveFromTree_SynthesizedFromName(t *testing.T) {
 	// A folder (has "name", no $QualifiedName) contained directly in a
 	// module (has $QualifiedName, no $ContainerID) — mirrors the real
@@ -477,6 +503,8 @@ func TestDumpMprUnitTypes(t *testing.T) {
 		{"both spellings collapse to one", []string{"Forms$Page", "Pages$Page"}, []string{"Pages$Page"}},
 		{"other namespaces untouched", []string{"Microflows$Microflow", "DomainModels$DomainModel"},
 			[]string{"Microflows$Microflow", "DomainModels$DomainModel"}},
+		{"module storage name becomes dump-mpr's", []string{"Projects$ModuleImpl"}, []string{"Projects$Module"}},
+		{"module spellings collapse to one", []string{"Projects$ModuleImpl", "Projects$Module"}, []string{"Projects$Module"}},
 		{"empty input", nil, []string{}},
 	}
 	for _, tc := range cases {

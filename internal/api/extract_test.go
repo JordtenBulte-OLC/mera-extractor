@@ -49,6 +49,8 @@ type harness struct {
 	cleanupCalls   []string
 	listUnitsCalls int
 	textDiffCalls  [][3]string // repoDir, baseSha, headSha
+
+	storageFormatCalls []string // mprPath per MxcliStorageFormat call
 }
 
 // newHarness wires a Server whose every external dependency is faked, and
@@ -134,6 +136,12 @@ func newHarness(t *testing.T) *harness {
 				return []mxcli.UnitSummary{{Module: "Sales", Name: "X", QualifiedName: "Sales." + unitType}}, nil
 			},
 			MxcliVersion: func(ctx context.Context) (string, error) { return "v0.13.0", nil },
+			MxcliStorageFormat: func(ctx context.Context, mprPath string) (string, error) {
+				h.mu.Lock()
+				h.storageFormatCalls = append(h.storageFormatCalls, mprPath)
+				h.mu.Unlock()
+				return "MPRv2", nil
+			},
 		},
 	}
 	return h
@@ -706,9 +714,9 @@ func TestExtract_NoRenameLeavesPreviousNameEmpty(t *testing.T) {
 func TestExtract_ResolveIsOncePerSideWithSortedTypes(t *testing.T) {
 	h := newHarness(t)
 	h.setDiff(
-		mx.UnitDifference{Type: "Pages$Page", ID: "a", Change: "Modified"},
+		mx.UnitDifference{Type: "Forms$Page", ID: "a", Change: "Modified"},
 		mx.UnitDifference{Type: "Microflows$Microflow", ID: "b", Change: "Modified"},
-		mx.UnitDifference{Type: "Pages$Page", ID: "c", Change: "Modified"},
+		mx.UnitDifference{Type: "Forms$Page", ID: "c", Change: "Modified"},
 	)
 	h.setNames(map[string]mx.ResolvedUnit{}, map[string]mx.ResolvedUnit{})
 	decodeExtract(t, h.postDefault())
@@ -716,7 +724,7 @@ func TestExtract_ResolveIsOncePerSideWithSortedTypes(t *testing.T) {
 	if len(h.resolveCalls) != 2 {
 		t.Fatalf("want exactly one dump-mpr call per side, got %v", h.resolveCalls)
 	}
-	want := []string{"Microflows$Microflow", "Pages$Page"}
+	want := []string{"Forms$Page", "Microflows$Microflow"}
 	for i, got := range h.resolveTypes {
 		if !reflect.DeepEqual(got, want) {
 			t.Errorf("call %d unit types = %v, want deduped and sorted %v", i, got, want)
@@ -913,7 +921,7 @@ func TestExtract_KnownNotDescribableTypesAreSilent(t *testing.T) {
 	var diffs []mx.UnitDifference
 	names := map[string]mx.ResolvedUnit{}
 	for i, typ := range []string{
-		"Projects$Module", "Projects$Folder", "Projects$ModuleSettings",
+		"Projects$ModuleImpl", "Projects$Folder", "Projects$ModuleSettings",
 		"DomainModels$DomainModel", "Security$ModuleSecurity",
 	} {
 		id := fmt.Sprintf("id-%d", i)
@@ -937,6 +945,77 @@ func TestExtract_KnownNotDescribableTypesAreSilent(t *testing.T) {
 	// see the name was inferred from the containment chain.
 	if !resp.ChangeUnits[0].QualifiedNameSynthesized {
 		t.Error("qualifiedNameSynthesized should travel through to the response")
+	}
+}
+
+// AI models, agents and knowledge bases share one diff type. The mxcli type
+// has to come from each unit's own customDocumentType. Values are the real
+// ones from the 2026-12-06 probe.
+func TestExtract_CustomBlobDocumentsDispatchOnTheirDocumentType(t *testing.T) {
+	h := newHarness(t)
+	h.setDiff(
+		mx.UnitDifference{Type: customBlobDocumentType, ID: "m", Change: "Added"},
+		mx.UnitDifference{Type: customBlobDocumentType, ID: "a", Change: "Modified"},
+		mx.UnitDifference{Type: customBlobDocumentType, ID: "k", Change: "Deleted"},
+	)
+	blob := func(id, name, docType string) mx.ResolvedUnit {
+		return mx.ResolvedUnit{ID: id, Type: customBlobDocumentType, QualifiedName: name,
+			Module: "Probe", CustomDocumentType: docType}
+	}
+	base := map[string]mx.ResolvedUnit{
+		"a": blob("a", "Probe.Summ", "agenteditor.agent"),
+		"k": blob("k", "Probe.KB", "agenteditor.knowledgebase"), // deleted: base side only
+	}
+	head := map[string]mx.ResolvedUnit{
+		"m": blob("m", "Probe.GPT4", "agenteditor.model"),
+		"a": blob("a", "Probe.Summ", "agenteditor.agent"),
+	}
+	h.setNames(base, head)
+	resp := decodeExtract(t, h.postDefault())
+
+	if len(resp.Warnings) != 0 {
+		t.Errorf("known document types must not warn, got %v", resp.Warnings)
+	}
+	got := map[string]string{}
+	for _, c := range h.describeCalls {
+		got[c.QualifiedName] = c.UnitType
+	}
+	want := map[string]string{"Probe.GPT4": "aimodel", "Probe.Summ": "agent", "Probe.KB": "knowledgebase"}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("describe types = %v, want %v", got, want)
+	}
+	if u := findUnit(t, resp, "Probe.KB"); u.BeforeMdl == "" {
+		t.Error("a deleted knowledge base should be described from base, by its base-side document type")
+	}
+}
+
+func TestExtract_UnknownCustomDocumentTypeWarnsOnceAndSkipsDescribe(t *testing.T) {
+	h := newHarness(t)
+	h.setDiff(
+		mx.UnitDifference{Type: customBlobDocumentType, ID: "x", Change: "Added"},
+		mx.UnitDifference{Type: customBlobDocumentType, ID: "y", Change: "Added"},
+	)
+	names := map[string]mx.ResolvedUnit{
+		"x": {ID: "x", QualifiedName: "Probe.Mcp1", Module: "Probe", CustomDocumentType: "agenteditor.mcpservice"},
+		"y": {ID: "y", QualifiedName: "Probe.Mcp2", Module: "Probe", CustomDocumentType: "agenteditor.mcpservice"},
+	}
+	h.setNames(map[string]mx.ResolvedUnit{}, names)
+	resp := decodeExtract(t, h.postDefault())
+
+	if len(resp.ChangeUnits) != 2 {
+		t.Fatalf("both units must still ship, got %d", len(resp.ChangeUnits))
+	}
+	var n int
+	for _, w := range resp.Warnings {
+		if strings.Contains(w, "agenteditor.mcpservice") {
+			n++
+		}
+	}
+	if n != 1 {
+		t.Errorf("want one warning naming the document type, got %d: %v", n, resp.Warnings)
+	}
+	if len(h.describeCalls) != 0 {
+		t.Errorf("an unknown document type must not be described, got %v", h.describeCalls)
 	}
 }
 
@@ -981,23 +1060,79 @@ func TestTypeTablesAreCoherent(t *testing.T) {
 		}
 	}
 
-	// Every top-level unit type seen in the real dump fixture must be
-	// accounted for in one table or the other — that fixture is the only
-	// ground truth available, so an unclassified entry means a gap we know
-	// about and have not decided on.
-	for _, typ := range []string{
-		"Projects$Module", "Projects$Folder", "Pages$Page", "Pages$Snippet",
-		"Constants$Constant", "ExportMappings$ExportMapping", "JavaActions$JavaAction",
-		"Enumerations$Enumeration", "Microflows$Microflow", "JsonStructures$JsonStructure",
-		"ImportMappings$ImportMapping", "DomainModels$DomainModel",
-		"Projects$ModuleSettings", "Security$ModuleSecurity",
-	} {
-		_, mapped := diffTypeToMxcli[typ]
-		_, known := knownNotDescribable[typ]
-		if !mapped && !known {
-			t.Errorf("%q was seen in real dump-mpr output but is classified nowhere", typ)
+	// Every type string in a real mx diff must be classified: mapped, known
+	// to have no MDL, split by expandContainerUnits, or the custom blob type
+	// with its own table. The fixtures are real captured output, BOM included
+	// (2026-12-06, mx 11.13.0): an element of every kind mxcli could create;
+	// edits, a rename, a delete and project-level changes; and three rounds of
+	// domain model changes.
+	fixtures, _ := filepath.Glob("testdata/diff-probe-*.json")
+	if len(fixtures) < 5 {
+		t.Fatalf("expected the five probe fixtures, found %v", fixtures)
+	}
+	for _, fixture := range fixtures {
+		for _, typ := range realDiffTypes(t, fixture) {
+			_, mapped := diffTypeToMxcli[typ]
+			_, known := knownNotDescribable[typ]
+			if !mapped && !known && !expandedTypes[typ] && typ != customBlobDocumentType {
+				t.Errorf("%q came from a real mx diff (%s) but is classified nowhere", typ, fixture)
+			}
 		}
 	}
+
+	for k, v := range customDocumentTypeToMxcli {
+		if !valid[v] {
+			t.Errorf("customDocumentTypeToMxcli[%q] = %q, which is not in `mxcli describe --help`", k, v)
+		}
+	}
+	for typ := range expandedTypes {
+		_, mapped := diffTypeToMxcli[typ]
+		_, known := knownNotDescribable[typ]
+		if mapped || known {
+			t.Errorf("%q is split by expandContainerUnits and must not also be in another table", typ)
+		}
+	}
+	if _, ok := diffTypeToMxcli[customBlobDocumentType]; ok {
+		t.Error("the custom blob type must dispatch on customDocumentType, not map to one mxcli type")
+	}
+
+	// mx diff speaks the storage vocabulary (Forms$Page). A dump-mpr spelling
+	// as a key can never match a diff, so it would be dead weight that reads
+	// as a confirmed mapping.
+	for k := range diffTypeToMxcli {
+		if strings.HasPrefix(k, "Pages$") {
+			t.Errorf("%q is dump-mpr's spelling; mx diff reports Forms$", k)
+		}
+	}
+}
+
+// realDiffTypes returns the distinct unit types in a captured mx diff file.
+func realDiffTypes(t *testing.T, path string) []string {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var diff struct {
+		UnitDifferences []struct {
+			Type string `json:"type"`
+		} `json:"unitDifferences"`
+	}
+	if err := json.Unmarshal(bytes.TrimPrefix(data, []byte("\xef\xbb\xbf")), &diff); err != nil {
+		t.Fatalf("%s: %v", path, err)
+	}
+	if len(diff.UnitDifferences) == 0 {
+		t.Fatalf("%s has no unit differences", path)
+	}
+	var types []string
+	seen := map[string]bool{}
+	for _, u := range diff.UnitDifferences {
+		if !seen[u.Type] {
+			seen[u.Type] = true
+			types = append(types, u.Type)
+		}
+	}
+	return types
 }
 
 // ---------------------------------------------------------------------------
@@ -1052,6 +1187,33 @@ func TestExtract_MxcliVersionFailureIsOnlyAWarning(t *testing.T) {
 	resp := decodeExtract(t, h.postDefault())
 	if !hasWarning(resp, "mxcli version") {
 		t.Errorf("warnings = %v", resp.Warnings)
+	}
+}
+
+func TestExtract_StorageFormatIsReadFromTheHead(t *testing.T) {
+	h := newHarness(t)
+	resp := decodeExtract(t, h.postDefault())
+	if resp.StorageFormat != "MPRv2" {
+		t.Errorf("storageFormat = %q, want MPRv2", resp.StorageFormat)
+	}
+	if !reflect.DeepEqual(h.storageFormatCalls, []string{h.headMpr}) {
+		t.Errorf("storage format read from %v, want only the head .mpr %s", h.storageFormatCalls, h.headMpr)
+	}
+}
+
+func TestExtract_StorageFormatFailureIsOnlyAWarning(t *testing.T) {
+	h := newHarness(t)
+	h.srv.Deps.MxcliStorageFormat = func(ctx context.Context, mprPath string) (string, error) {
+		return "", errors.New("no MPR Format line")
+	}
+	w := h.postDefault()
+	resp := decodeExtract(t, w)
+	if !hasWarning(resp, "storage format") {
+		t.Errorf("warnings = %v", resp.Warnings)
+	}
+	// Omitted, not an empty string: a consumer must not read "" as a format.
+	if strings.Contains(w.Body.String(), "storageFormat") {
+		t.Error("storageFormat must be omitted when it could not be read")
 	}
 }
 

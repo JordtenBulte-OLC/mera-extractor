@@ -33,6 +33,13 @@ type ResolvedUnit struct {
 	QualifiedName            string
 	Module                   string // QualifiedName's prefix before the first "."
 	QualifiedNameSynthesized bool
+
+	// CustomDocumentType is dump-mpr's `customDocumentType` field, set only on
+	// CustomBlobDocuments$CustomBlobDocument units, e.g. "agenteditor.agent".
+	// That one storage type covers several kinds of document (AI model,
+	// agent, knowledge base, confirmed 2026-12-06), and this field is the only
+	// thing that tells them apart.
+	CustomDocumentType string
 }
 
 // DumpMprExitError carries dump-mpr's own exit code (0-4) and its meaning
@@ -172,12 +179,19 @@ func dumpAndResolve(ctx context.Context, bin Binary, mprPath, outDir string, typ
 // confirmed against mx 11.13.0 on 2026-10-22; Pages$X is accepted for each.
 // Only the filter is translated: the units come back under their dump-mpr
 // type, but resolution matches on $ID, so the caller never notices.
+//
+// The same holds for one type outside Forms$: mx diff reports a module as
+// Projects$ModuleImpl, which dump-mpr rejects ("Invalid unit type(s)
+// 'Projects$ModuleImpl'"), and Projects$Module returns that same unit with
+// its name. Confirmed against mx 11.13.0 on 2026-12-06.
 func dumpMprUnitTypes(unitTypes []string) []string {
 	seen := make(map[string]bool, len(unitTypes))
 	out := make([]string, 0, len(unitTypes))
 	for _, t := range unitTypes {
 		if rest, ok := strings.CutPrefix(t, "Forms$"); ok {
 			t = "Pages$" + rest
+		} else if renamed, ok := dumpMprRenames[t]; ok {
+			t = renamed
 		}
 		if !seen[t] {
 			seen[t] = true
@@ -185,6 +199,12 @@ func dumpMprUnitTypes(unitTypes []string) []string {
 		}
 	}
 	return out
+}
+
+// dumpMprRenames holds the storage names that differ from dump-mpr's beyond
+// the Forms$ → Pages$ namespace rule.
+var dumpMprRenames = map[string]string{
+	"Projects$ModuleImpl": "Projects$Module",
 }
 
 // parseInvalidUnitTypes reads the rejected types out of dump-mpr's exit-2
@@ -259,9 +279,11 @@ func resolveFromTree(raw any, wantIDs map[string]bool) map[string]ResolvedUnit {
 			continue
 		}
 		typ, _ := node["$Type"].(string)
+		customType, _ := node["customDocumentType"].(string)
 
 		if qname, ok := node["$QualifiedName"].(string); ok && qname != "" {
-			found[id] = ResolvedUnit{ID: id, Type: typ, QualifiedName: qname, Module: moduleOf(qname)}
+			found[id] = ResolvedUnit{ID: id, Type: typ, QualifiedName: qname, Module: moduleOf(qname),
+				CustomDocumentType: customType}
 			continue
 		}
 
@@ -272,6 +294,7 @@ func resolveFromTree(raw any, wantIDs map[string]bool) map[string]ResolvedUnit {
 				QualifiedName:            qname,
 				Module:                   moduleOf(qname),
 				QualifiedNameSynthesized: true,
+				CustomDocumentType:       customType,
 			}
 		}
 		// else: containment chain didn't resolve (missing ancestor, cycle,

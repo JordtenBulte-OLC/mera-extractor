@@ -1,6 +1,9 @@
 # ---------- stage 1: compile the Go program ----------
 # This is where Go is used. Full toolchain, thrown away afterwards.
-FROM golang:1.27-bookworm AS build
+# Exact patch version, kept in step with go.mod's `go` line. The floating
+# golang:1.27-bookworm tag resolved to a stale locally cached 1.27.0 and broke
+# the build after go.mod moved to 1.27.3 for its CVE fixes (2026-12-06).
+FROM golang:1.27.3-bookworm AS build
 WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download

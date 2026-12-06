@@ -110,7 +110,11 @@ Worth keeping in full, because it's the most instructive mistake in this codebas
 
 **Degrade per unit, never fail the batch.** One bad unit records a warning and the loop continues; the response is `200` with `mdl` for what worked and `warning` for what didn't. This is manual §1.4's core rule and the difference between MERA working on large legacy apps and falling over on exactly the ones that need it most.
 
-**`Version` returns a sentence, not a version.** Confirmed from a real run: `"mxcli version v0.19.0 (2026-08-21T13:13:26Z)\n"` — prose prefix, build timestamp, trailing newline. Manual §1.4's `mxcliVersion` field wants a bare `v0.19.0`. Cosmetic today, but it is a provenance field something downstream will eventually parse. Fix belongs in `mxcli.Version`, not at the call site.
+**`--version` prints a sentence, not a version.** Confirmed from a real run: `"mxcli version v0.19.0 (2026-08-21T13:13:26Z)\n"` — prose prefix, build timestamp, trailing newline (v0.29.0 prints the same shape). Manual §1.4's `mxcliVersion` field wants a bare `v0.19.0`. **Fixed 2026-12-06:** `mxcli.Version` extracts the tag, so `/extract` and `/health` both report `v0.29.0`. Output with no tag is an error carrying the raw text, which the caller turns into a warning, so prose never lands in a field meant to be parsed. Verified in `TestExtract_Integration`.
+
+**`describe` leaves a `.mxcli/` cache next to the `.mpr`** (`.mxcli/cache/`, `unit-index-2.idx`), seen with v0.29.0 on 2026-12-06. In `/extract` that is inside the request's worktree, so `Cleanup` removes it with everything else. It did break the "worktree is model-only" check in `TestExtract_SparseCheckoutNames_Integration`, which now allows `.mxcli`.
+
+**The storage format comes from `mxcli show version`**, not from `mx`. `mxcli -p app.mpr -c "show version"` prints the `.mpr`'s own `_MetaData` table, including `MPR Format: v2`. `mxcli.StorageFormat` turns that into manual §1.4's `"MPRv2"`.
 
 ---
 
@@ -241,77 +245,70 @@ mx analyze-mpr →  Forms$Page   Forms$Snippet   Forms$Layout   Forms$BuildingBl
 
 > **An earlier revision of this section claimed the two tools share one vocabulary**, citing `Microflows$Microflow` and `Images$ImageCollection` appearing in both a real diff and a real dump. That evidence was worthless: those are exactly the types where the vocabularies agree, so they cannot discriminate. **Overlapping observations are not confirming observations** — the lesson generalises well beyond this map.
 
+#### How the type strings were confirmed (2026-12-06)
+
+Before 2026-12-06, most of the table was read off `dump-mpr` and `analyze-mpr` output, plus four pattern guesses. That still left the question this map depends on: **what does `mx diff` itself emit?** The answer came from a probe, not from the Team Server repo:
+
+1. `mx create-project --app-name Probe --output-dir <dir>` makes a blank MPRv2 project. **Trap:** under the scratchpad's long path it fails with `PathTooLongException`, so use a short directory.
+2. Copy it, then use mxcli (`mxcli -p head/Probe.mpr exec probe.mdl`) to add one element of every kind it can create, then edits, a rename, a delete, and project-level changes in a second round.
+3. `mx diff` the copies, `mx dump-mpr` the types it reported, then `mxcli describe` every resulting name.
+
+Both diffs are now fixtures (`internal/api/testdata/diff-probe-*.json`, BOM included), and `TestTypeTablesAreCoherent` fails if any type in them is unclassified. Repeat the probe whenever a new Mendix or mxcli version could add document types.
+
 #### Three tiers, and the tiering is the design
 
-**1. `diffTypeToMxcli` — confirmed.** Read off real `dump-mpr` and `analyze-mpr` output, matched against `mxcli describe --help` (v0.19.0): `Microflows$Microflow`→`microflow`, `Microflows$Nanoflow`→`nanoflow`, `Pages$Page`/`Forms$Page`→`page`, `Pages$Snippet`/`Forms$Snippet`→`snippet`, `Forms$Layout`→`layout`, `Forms$BuildingBlock`→`buildingblock`, `Constants$Constant`→`constant`, `Enumerations$Enumeration`→`enumeration`, `JavaActions$JavaAction`→`javaaction`, `JsonStructures$JsonStructure`→`jsonstructure`, `ImportMappings$ImportMapping`→`importmapping`, `ExportMappings$ExportMapping`→`exportmapping`, `Images$ImageCollection`→`imagecollection`.
+**1. `diffTypeToMxcli` — confirmed.** Each key is confirmed three ways: `mx diff` reported it, `dump-mpr` named it, and `mxcli describe` (v0.29.0) rendered MDL for it. The keys are `Microflows$Microflow`, `Microflows$Nanoflow`, `Forms$Page`, `Forms$Snippet`, `Forms$Layout`, `Constants$Constant`, `Enumerations$Enumeration`, `JsonStructures$JsonStructure`, `JavaActions$JavaAction`, `JavaScriptActions$JavaScriptAction`, `Images$ImageCollection`, `Workflows$Workflow`, `Queues$Queue`→`taskqueue`, `ScheduledEvents$ScheduledEvent`, `RegularExpressions$RegularExpression`, `Menus$MenuDocument`→`menu`, `Rest$PublishedRestService`, `Rest$ConsumedRestService`, `Rest$ConsumedODataService`, `DatabaseConnector$DatabaseConnection` and `DataTransformers$DataTransformer`. Three more (`Forms$BuildingBlock`, `ImportMappings$ImportMapping`, `ExportMappings$ExportMapping`) are in the MERA app's `analyze-mpr` inventory, which uses the same storage vocabulary as `mx diff`, and describe rendered a real unit of each. They have not been seen in a diff yet.
 
-Plus four confirmed type strings that appear *nested* in dump-mpr but carry a real `$QualifiedName` and have an mxcli type — `DomainModels$Entity`, `DomainModels$Association`, `DomainModels$CrossAssociation`, `Security$ModuleRole`. Whether `mx diff` ever reports at member granularity is unknown. Harmless if never hit.
+`CustomBlobDocuments$CustomBlobDocument` is one storage type behind **three** mxcli types: an AI model, an agent and a knowledge base all came back under it. `dump-mpr`'s `customDocumentType` field (`agenteditor.model` / `.agent` / `.knowledgebase`) is what tells them apart. It travels on `mx.ResolvedUnit.CustomDocumentType` into `customDocumentTypeToMxcli`. An unknown value warns once, the same as an unknown diff type.
+
+> **Correction, logged 2026-12-06.** This tier used to include four *nested* types, `DomainModels$Entity`, `DomainModels$Association`, `DomainModels$CrossAssociation` and `Security$ModuleRole`, "harmless if never hit". They are never hit: `mx diff` reports per storage unit. A new entity plus a new attribute arrived as one `Modified DomainModels$DomainModel`, and a new module role arrived as `Security$ModuleSecurity`. The keys are deleted, as are the dead `Pages$` keys from the 2026-10-22 correction above.
 
 > An earlier revision asserted `Images$ImageCollection` had **no** mxcli equivalent. It does — `imagecollection` — and the real run rendered MDL for one. That error came from reasoning about the fixture instead of reading the tool's own help output.
 
-**2. `knownNotDescribable` — expected to produce no MDL, with a reason.** `Projects$Folder`, `Projects$ModuleSettings`, `DomainModels$DomainModel`, `Security$ModuleSecurity`, `Projects$ProjectConversion`, `Forms$PageTemplate`, `JavaScriptActions$JavaScriptAction`, `CustomIcons$CustomIconCollection`, `Texts$SystemTextCollection`. And deliberately:
+**2. `knownNotDescribable` — expected to produce no MDL, with a reason.** `Projects$Folder`, `Projects$ModuleSettings`, `Security$ModuleSecurity`, `Projects$ProjectConversion`, `Forms$PageTemplate`, `CustomIcons$CustomIconCollection`, `Texts$SystemTextCollection`. (`DomainModels$DomainModel` and the three project-level documents were in this tier until later the same day; they are now split into reviewable units, see below.) Every one still ships its `structuralDelta`, and mx diff's `changeDetails` in it name what changed (`"Entity 'Probe.EmployeeRow'"`, `"Demo user 'demo_probe'"`).
 
-> **`Projects$Module` is not mapped, even though `mxcli describe module` exists.** That command renders the module's *entire contents* — a module-level change would drag in every unit of the module and reintroduce exactly the full-app enumeration this stage exists to eliminate. Its individual changed units are reported separately anyway. This is a decision, not an omission.
+> **`Projects$ModuleImpl` is not mapped, even though `mxcli describe module` exists.** That command renders the module's *entire contents* — a module-level change would drag in every unit of the module and reintroduce exactly the full-app enumeration this stage exists to eliminate. Its individual changed units are reported separately anyway. This is a decision, not an omission.
+
+> **Correction, logged 2026-12-06 — three entries in this tier were wrong.** (a) The module key was `Projects$Module`, the `dump-mpr` spelling. `mx diff` says **`Projects$ModuleImpl`**, so every new module produced an "unrecognised type" warning. Worse, `dump-mpr` rejects `Projects$ModuleImpl` in `--unit-type` (exit 2), so the module unit also lost its name. `mx.dumpMprUnitTypes` now translates it to `Projects$Module`, which returns the same unit. (b) `JavaScriptActions$JavaScriptAction` was listed as "mxcli has no javascriptaction type". That was true of v0.19.0, and the current mxcli has one. It is now mapped. (c) `DomainModels$DomainModel`'s reason said entity and association changes "are reported as their own units". They are not, see tier 1's correction. **So today no domain model change carries MDL.** That is the biggest remaining gap in the payload (§7).
 
 **3. Everything else — one warning per distinct type**, naming the exact string `mx` emitted and saying which table to add it to.
 
 Separating tier 2 from tier 3 is what keeps the warning list actionable. If folders and domain models warned on every commit that touched one, the list would become noise and get ignored — and the *real* signal, an unrecognised type, would be lost in it.
 
-**Completeness was never the goal; self-correction was.** An unclassified type still produces a `changeUnit` carrying type, changeKind, `structuralDelta` and a resolved name — just no MDL — and tells you exactly what to add. That is why a handful of `UNVERIFIED` pattern guesses are acceptable: a wrong key never matches, and a wrong value degrades to a per-unit describe warning. `Microflows$Nanoflow` was one such guess and turned out right.
+**Completeness was never the goal; self-correction was.** An unclassified type still produces a `changeUnit` carrying type, changeKind, `structuralDelta` and a resolved name — just no MDL — and tells you exactly what to add. After the probe, nothing in the table is a guess any more. The four mxcli types the probe could not create (`rule`, `businesseventservice`, `publishedodataservice`, `consumedmcpservice`) are left out until a real commit names their type strings.
 
-The same reasoning is why roughly eighteen further mxcli types — `restclient`, `odataservice`, `queue`, `scheduledevent`, `navigation`, `settings`, `agent`, `aimodel` and the rest — are **left out on purpose**. Their mxcli side is known but no metamodel string is confirmed for any of them, and inventing eighteen namespaces would put fiction into a lookup table that reads as authoritative.
+> The "roughly eighteen further mxcli types left out on purpose" paragraph that stood here is superseded: the probe produced real strings for most of them. Leaving them out until then was right. Guessing would have produced at least one wrong key (`Projects$Module`) and missed the custom-blob split entirely.
 
-`TestTypeTablesAreCoherent` guards all of it: every mapped value must exist in the v0.19.0 type list, no key may appear in both tables, keys must look like `Namespace$Type`, and every type observed in real output must be classified somewhere.
+`TestTypeTablesAreCoherent` guards all of it: every mapped value must be a real mxcli describe type, no key may appear in both tables, keys must look like `Namespace$Type`, no `Pages$` key may come back, and every type in the two real probe diffs must be classified.
 
-### `analyze-mpr` is a size report, and parsing it needs section tracking
-
-Sections: `MPR File Analysis`, `BSON contents`, `Content categories`, `Size by unit type`, `Size by property`, `Size by unit`, `Size by module`. Each is preceded by a blank line and followed by a rule of dashes — **the blank line is what closes the previous section**, and the parser depends on it.
-
-`Size by property` rows are shaped identically to `Size by unit type` rows and sit directly beneath them, so without section tracking `Forms$PageTemplate.ImageData` lands in the unit-type inventory. A dot in the name is the second guard.
-
-`AnalyzeResult.UnitTypeCounts` is the app's real unit-type inventory, which is how the vocabulary question above got asked at all. Counts arrive comma-formatted over 999.
-
-### Detect an unreadable snapshot on failure, never predict it
-
-The single most instructive bug of this stage.
-
-`handleExtract` used to return `422 unsupportedVersionMigrationCommit` whenever `analyze-mpr` mentioned `Projects$ProjectConversion` anywhere in its output. The first real integration run rejected **every commit of the test app**.
-
-Two errors compounded:
-
-1. **A `Projects$ProjectConversion` unit persists in the model after an upgrade completes.** It is a record of the conversion, not a conversion in progress. The test app carries exactly one and diffs perfectly.
-2. **Manual trap #16 actually says *"if diffing **fails** on a project containing a `Projects$ProjectConversion` unit"*.** The condition is the failure; the unit is only the explanation. Dropping the condition and keeping the explanation rejects every app that has ever been upgraded.
-
-Now: presence is a warning, and the `422` fires when `mx diff` actually fails with `mx.VersionMigrationSignature` in its stderr — matched against both `ErrDiffFailed` and `ErrUnexpectedExitCode`, since this CLI family's exit codes have already proven unreliable once. The signature deliberately omits the trailing `but got 'Associations'`, because the property name will not be stable.
-
-> **Why not compare base and head Mendix versions instead?** It is neither necessary nor sufficient. A *completed* upgrade commit pair has different versions on each side and parses fine — gating on it would reject exactly the reviews most worth having. And a genuinely mid-migration snapshot can report the same version on both sides, since the conversion is in flight within one commit. The comparison stays a warning.
-
-The old tests encoded the old assumption, and both fed the parser a `Projects$ProjectConversion: 1` line the tool has never emitted. A test built on an imagined output format validated a parser that didn't care about format either — two guesses cancelling out. The rewritten tests build a report in the real layout via a helper, so no test in that file can invent output shape again.
-
-### Two names, one response field
-
-A unit renamed inside one commit has a different qualified name in base and in head. The frozen contract has a single `qualifiedName`, so the internal `changePlan` carries **both** all the way to the describe stage: `beforeMdl` is fetched from `base.mpr` under the old name, `afterMdl` from `head.mpr` under the new one. Collapsing to one name before describe runs would silently produce a wrong or empty `beforeMdl`.
-
-The response reports the head-side name, falling back to base for a deleted unit, and adds `previousQualifiedName` (omitempty) when the two differ. That field is **not** in manual §1.4 — it is additive, so no existing consumer sees a change, and dropping it would lose information the reviewer needs.
-
-### What degrades and what is fatal
-
-Manual §1.4's partial-success rule was applied case by case, not blanket-applied:
-
-**Warnings, request still `200`:** a describe failure on one unit; a `Projects$ProjectConversion` unit present; a base/head Mendix version mismatch (head's version selects the binary, since head is what's under review); `mx diff` exiting 2 with conflicts found, which the manual confirms is still usable output; a `TextDiffs` failure, since the text half is independent of the model half; a failure to read the mxcli version, which is provenance rather than payload.
-
-**Also a warning — and this one is debatable:** a wholesale `ResolveQualifiedNames` failure. Failing the request would throw away a successful clone and diff, and the units still carry type, changeKind and `structuralDelta`, which is a diminished but real review payload. If experience says a nameless response is worse than no response, it is a three-line change.
-
-> **Experience, 2026-10-22:** it stayed a warning, but now it can't go unnoticed. Every warning gets its own log line (`extract warning requestId=…`). When *no* unit could be named, an `ERROR extract: none of N change units could be named` line carries the resolve warnings, mx's stderr included. A quiet degrade is right only if someone can see it happened.
-
-**Fatal:** `mx diff` failing with the migration signature (`422`); no binary matching the detected version (`422`, per manual §1.3's fail-loudly-never-substitute rule); a clone failure (`502`); no binaries at all under `MxRoot` (`500` — our misconfiguration, not the caller's). `ErrUnsupportedMendixVersion` from diff is `422` because the caller chose the commits; every other diff failure is `500`.
-
-### The escape hatch
-
-`Units`/`Modules` skip the diff path entirely and run the old naive enumeration. Two decisions the checklist did not record:
-
-- **It enumerates against the HEAD worktree.** The request no longer carries a single `sha`, and head is the only defensible reading of "the app" when two commits are in play.
 - **It returns a separate `legacyExtractResponse` type**, not the new struct with fields omitted. That way "the old response is unchanged" is guaranteed by the type system rather than by careful `omitempty` tagging, and a test asserts the new field names never appear in that body.
+
+### Container units are split into reviewable units (2026-12-06)
+
+`mx diff` reports per **storage** unit. Four storage units each hold many separately reviewable things: a module's `DomainModels$DomainModel`, `Security$ProjectSecurity`, `Settings$ProjectSettings` and `Navigation$NavigationDocument`. Until now each arrived as one unit with no MDL, so "an attribute was added" read as "the Sales domain model was modified". `expandContainerUnits` (`internal/api/expand.go`) runs between planning and describe, and replaces each with the units a finding can anchor to.
+
+**▶ Why split rather than put concatenated MDL on the one unit:** architecture §2 makes the ChangeUnit *the unit of review*: findings, batching and the UI anchor on it, and `Sales.Order` is something a reviewer can act on where "the Sales domain model" is not. Decided with Jord on 2026-12-06. The cost: these units do not map one-to-one onto `mx diff` units. Their `unitType` is the element's own metamodel type (`DomainModels$Entity`, `DomainModels$Association`, `DomainModels$CrossAssociation`, `Security$UserRole`, `Security$DemoUser`, `Navigation$NavigationProfile`), and their `structuralDelta` is the parent unit's `mx diff` object with `changeDetails` cut down to just their own entries. The shape is the same as any other unit's.
+
+What the 2026-12-06 probes showed, and what the code does with it:
+
+- **Domain model, Modified.** `changeDetails` has one entry per changed element, described as `Kind 'Name'`. Eight kinds were seen: `Entity`, `Association`, `Cross-module association`, `Attribute 'M.E.A'`, and `Access rule` / `Index` / `Event handler` / `Validation rule of entity 'M.E'`. Entities and associations become units. The other kinds are grouped under their entity, because `describe entity` renders attributes, documentation, indexes, event handlers and access rules in one MDL block. An entry flagged `onlyVisualChanges` (a box moved on the diagram) is dropped. **Renames** show only as a `Name` property changing inside the element's entry, and the description already uses the new name. Each side is described by its own name. An entry of an unknown kind stays on a leftover domain model unit, without MDL, and adds one warning naming the kind.
+- **Domain model, Added or Deleted** (a whole module): **`mx diff` gives no `changeDetails` at all.** The module's entities and associations are listed with mxcli on the side where they exist. That is a full listing, but only of a module that is entirely new or entirely gone.
+- **Project security**: one unit per `User role 'X'` / `Demo user 'X'` entry (`describe userrole` / `demouser`). Anything else goes on one `AppSecurity` unit, described with `appsecurity`, which prints a plain-text summary, not MDL.
+- **Settings**: `describe settings Settings`.
+- **Navigation**: the diff says `Added Menu item` and not which profile. Every profile on either side is described (`mxcli list navigation` for the names), and a profile whose MDL is identical on both sides is dropped. If none differs, the original unit is reported without MDL, so the change is never lost.
+- **Project-level names.** `dump-mpr` gives these documents no `$QualifiedName`, and their container (the project) is not in its output, so they used to produce a "could not resolve a qualified name" warning on every commit that touched them. They now get fixed names (`AppSecurity`, `Settings`, `Navigation`) instead.
+
+Verified 2026-12-06 end to end on real tools: the probe rounds were committed to a local git repo and fed to a locally running extractor (`repoUrl: file://localhost/...` passes the URL check, which only requires a host). Four commit pairs returned 6, 11, 8 and 22 units, all named, with MDL where expected, and no warnings.
+
+> **Correction, logged 2026-12-06 — `ListUnits` never returned entity names.** `mxcli show entities --json` has no `Module`/`Name`/`"Qualified Name"` fields, only `"Entity"` holding the qualified name (v0.29 and v0.35). `UnitSummary` assumed `"Qualified Name"` for every type, so every entity listed with an empty name. The escape hatch's module enumeration then asked for `describe entity ""` once per entity, and the 2026-12-06 integration run logged exactly that as warnings. `parseUnitList` now fills the common fields from `"Entity"`. Found while building the new-module listing above, which depends on it.
+
+### What never leaves the extractor: passwords and image bytes (2026-12-06)
+
+Everything in a ChangeUnit is headed for an LLM, so two kinds of content are cut at the source.
+
+**Passwords (`redact.go`).** `mx diff` reports password properties in plaintext: `Admin password: '1' -> 'N3w-Admin-Passw0rd-XYZ'` and a demo user's `Password`, both seen for real. `maskSecrets` runs on every unit's raw diff object before anything else touches it, and masks the values of any property whose name contains "password", at any depth, as `***`. The entry itself stays, so the reviewer sees that a password was set or changed. An empty value stays empty, so "first set" and "removed" stay visible. Matching by name is deliberately broad, since masking a harmless property costs nothing. A diff object that cannot be parsed is dropped rather than passed through. mxcli's own MDL already masks the same values (`Password: '***'`), which is the precedent followed here.
+
+**Image bytes (`images.go`).** `describe imagecollection` embeds every image of the collection as base64, so a 15-image collection rendered 387 KB, all of it unreviewable. The MDL now keeps only the images the diff names as changed (`Image 'X'` entries; a renamed image is found under its old name on the base side), each with its data replaced by `<jpeg, 122,929 bytes, data omitted>`. The format is sniffed from the file's magic bytes and the size computed from the base64 length, before the data is dropped. Unchanged images are counted in a comment; a collection added or deleted as a whole lists every image. A final pass replaces any quoted base64 run of 200+ characters, so a future change in mxcli's line format cannot let bytes back in. Real result: 387 KB → 175 bytes, asserted by both Team Server integration tests.
 
 ### Deliberately not done
 
@@ -319,7 +316,7 @@ Recording these so they read as decisions rather than oversights:
 
 - **The error envelope.** Manual §1.4 specifies `{requestId, error, detail, retryable}`; `respondError` still emits `{"error": "..."}`.
 - **Request auth shape.** Still flat `username`/`pat` rather than §1.4's `auth: {kind, username, secret}`, with `provider` and `options` absent. Changing it would break the current caller for no benefit yet.
-- **`storageFormat` is emitted empty.** `AnalyzeResult` does not expose it, and emitting `"MPRv2"` would fabricate a value in a field whose entire purpose is provenance.
+- ~~**`storageFormat` is emitted empty.** `AnalyzeResult` does not expose it, and emitting `"MPRv2"` would fabricate a value in a field whose entire purpose is provenance.~~ **Done 2026-12-06:** read from the head `.mpr` with `mxcli show version` (§4), confirmed against an MPRv1 and an MPRv2 project and in `TestExtract_Integration`. `mx diff`'s top-level `base`/`mine` fields, the other candidate, are just the two input paths. If the read fails, the field is omitted and a warning is added. **Not done:** manual §1.5 step 6 rejects an MPRv1 app with `unsupportedStorageFormat`. Nothing enforces that yet.
 - **`referenceGraph`** — manual §1.6, a later phase.
 
 ---
@@ -334,10 +331,10 @@ Recording these so they read as decisions rather than oversights:
 
 4. **`CloneBoth`'s 300s timeout is a guess** — 2.5× `Clone`'s budget for roughly 2× the work, plus slack. A package-level `var` so a test can shrink it. Replace with a measurement once real `/extract` calls run against apps larger than the test app's 1,037 units. Real numbers so far: `/extract` 35s, `CloneBoth` alone 13s.
 
-5. ~~**`Forms$` vs `Pages$` is unresolved** (§6).~~ **Resolved 2026-10-22:** `mx diff` says `Forms$`, and the unresolved question was itself a live bug (see the correction in §6). Left over: the dead `Pages$` keys in `diffTypeToMxcli`, and DomainModel MDL, which mxcli v0.27 still has no describe for (`domainmodel` renders a diagram, not MDL).
+5. ~~**`Forms$` vs `Pages$` is unresolved** (§6).~~ **Resolved 2026-10-22:** `mx diff` says `Forms$`, and the unresolved question was itself a live bug (see the correction in §6). The dead `Pages$` keys were deleted on 2026-12-06. ~~**Still open: DomainModel MDL.**~~ **Done 2026-12-06**, together with the project-level documents: see "Container units are split" in §6. What follows is the state before that, kept for the record. Confirmed 2026-12-06: every entity, attribute and association change arrives as one `Modified DomainModels$DomainModel`, which carries no MDL. mxcli v0.29 has no MDL describe for a whole domain model (`domainmodel` renders a diagram). One option is to describe each entity and association that mx diff's `changeDetails` name. The same probe also shows project-level documents (`Security$ProjectSecurity`, `Settings$ProjectSettings`, `Navigation$NavigationDocument`) come back without a qualified name. Their container is the project, which `dump-mpr` does not return, so each one adds a "could not resolve a qualified name" warning.
 
 6. **`textDiffs` has never returned a non-empty result from the real repo.** Fully unit-tested against a local fixture, but the proving commit pair touched no `javasource`. Needs one run against a Java-touching pair.
 
-7. **`mxcli.Version` returns a sentence** (§4). Should return `v0.19.0`.
+7. ~~**`mxcli.Version` returns a sentence** (§4). Should return `v0.19.0`.~~ **Fixed 2026-12-06.**
 
 8. **The `mx` calls in `/extract` run sequentially** — two `PrepareMpr`, then `Diff`, then two `ResolveQualifiedNames`: five .NET process startups back to back, and the measured 35s is mostly them. Both sides of `PrepareMpr` and of `ResolveQualifiedNames` are independent and could run concurrently, roughly halving the `mx` portion. Left sequential until a timing measurement says it matters; `internal/mx` has no semaphore, so this is free to parallelise when it does.

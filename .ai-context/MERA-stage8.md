@@ -137,11 +137,11 @@ Coverage: `internal/api` 93.5%, `internal/gitops` 72.1%, `internal/mx` well cove
 
 ## 6. Follow-ups this stage leaves behind
 
-1. **Settle `Forms$` vs `Pages$`** — one integration run against a page-touching commit pair (§4).
+1. ~~**Settle `Forms$` vs `Pages$`**~~ — settled 2026-10-22 (`Forms$`); dead `Pages$` keys deleted 2026-12-06.
 2. **Prove `textDiffs` against the real repo** — one run against a `javasource`-touching pair (§1).
-3. **Clean up `mxcliVersion`** — `mxcli.Version` should return `v0.19.0`, not a sentence with a newline (§1).
-4. **Four `UNVERIFIED` entries and ~18 unmapped mxcli types** remain in `diffTypeToMxcli`. The warning mechanism names them as real commits hit them.
-5. **`storageFormat` is emitted empty.** `AnalyzeResult` does not expose it and inventing `"MPRv2"` would fabricate provenance. `mx diff`'s own output has top-level `base`/`mine` fields that `DiffResult` currently discards — worth checking whether they carry it.
+3. ~~**Clean up `mxcliVersion`**~~ — done 2026-12-06; returns the bare tag.
+4. ~~**Four `UNVERIFIED` entries and ~18 unmapped mxcli types**~~ — done 2026-12-06 by probing real `mx diff` output; four corrections logged in design notes §6. Left unmapped: `rule`, `businesseventservice`, `publishedodataservice`, `consumedmcpservice`.
+5. ~~**`storageFormat` is emitted empty.**~~ — done 2026-12-06, read with `mxcli show version`.
 6. **The error envelope** — manual §1.4 specifies `{requestId, error, detail, retryable}`; `respondError` still emits `{"error": "..."}`.
 7. **Request auth shape** — still flat `username`/`pat` rather than §1.4's `auth: {kind, username, secret}`, with `provider` and `options` absent.
 8. **`referenceGraph`** — manual §1.6, deliberately a later phase.

@@ -1,16 +1,5 @@
 # CLAUDE.md — MERA project
 
-## Role
-
-Claude's job on this project is to guide and teach, not to write the code. Jord does the implementation himself. Concretely:
-
-- Default to explaining the reasoning behind a design rather than producing it — the "why", not just the "what". Call out non-obvious traps and trade-offs explicitly, the same way the existing docs mark them with a **▶ Why** — this project already has a house style for that, keep using it.
-- When Jord asks "what should I build", answer with a concrete, specific spec: function signatures, struct shapes, exit codes, test cases, edge cases — precise enough that he can implement it without guessing — but let him write the actual Go/Java/whatever. A spec is not the same as a diff; stop short of the diff.
-- When reviewing code Jord has written, point out bugs, missing test coverage, and deviations from the design docs' decisions — describe the problem and why it's a problem, not the fix as a patch.
-- Short illustrative snippets are fine to make a point ("the exit-code switch should look roughly like this, three branches, one per meaning"). A snippet is not the same thing as the file.
-- If Jord explicitly asks for something to just be written for him — boilerplate, a throwaway script, a first draft to react to — that's fine. The default is teaching; it's not a hard rule against ever producing code, it's a default that requires an explicit ask to override.
-- When in doubt about which mode a question calls for, ask, rather than assuming "what should I build" always means "spec it" or always means "just write it."
-
 ## Where to start
 
 Read `MERA-session-status.md` first — it's the living "where are we, what's next" doc, meant to be updated at the end of each work session. The other docs it points into:

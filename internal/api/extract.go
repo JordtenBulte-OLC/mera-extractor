@@ -76,7 +76,9 @@ type extractResponse struct {
 	// apply.
 	MendixVersion string `json:"mendixVersion,omitempty"`
 
-	// StorageFormat is intentionally empty for now — see the populate site.
+	// StorageFormat is the head .mpr's storage format, "MPRv1" or "MPRv2"
+	// (manual §1.4), read with `mxcli show version` — see mxcli.StorageFormat.
+	// Omitted, with a warning, when it could not be read.
 	StorageFormat string `json:"storageFormat,omitempty"`
 
 	// MxcliVersion and MxToolsetVersion are PROVENANCE, not facts about the
@@ -128,129 +130,127 @@ type unitResult struct {
 // diff type → mxcli unit type
 // ---------------------------------------------------------------------------
 
-// diffTypeToMxcli maps Mendix metamodel type strings — what `mx diff` puts in
-// each unitDifference's `type` — onto the singular unit types that
-// `mxcli describe` accepts (v0.19.0's list).
+// diffTypeToMxcli maps the type strings `mx diff` puts in each
+// unitDifference's `type` onto the unit types `mxcli describe` accepts.
 //
-// THERE ARE TWO VOCABULARIES, and which one `mx diff` speaks is NOT yet known.
+// mx diff speaks the STORAGE vocabulary, the one `mx analyze-mpr` also uses:
+// pages arrive as Forms$Page, not as the Pages$Page that `mx dump-mpr` uses
+// (settled 2026-10-22, see the design notes §6). Most namespaces are spelled
+// the same in both; where they differ, mx.dumpMprUnitTypes translates for
+// dump-mpr and this table keeps only the spelling mx diff actually emits.
 //
-//	mx dump-mpr says   Pages$Page   Pages$Snippet   (and no Layout/BuildingBlock
-//	                                                 in the trimmed fixture)
-//	mx analyze-mpr says Forms$Page  Forms$Snippet   Forms$Layout  Forms$BuildingBlock
+// Every key below is CONFIRMED by real output, in three parts: mx diff
+// reported the type string, dump-mpr resolved the unit's id to a qualified
+// name, and `mxcli describe <type> <name>` rendered MDL for it. Unless noted,
+// the evidence is a probe on 2026-12-06 (mx 11.13.0, mxcli v0.29.0): two
+// throwaway projects from `mx create-project`, one element of each kind added
+// with mxcli, then diffed. Types the probe could not create are confirmed from
+// the MERA app instead (analyze-mpr inventory plus a describe of a real unit).
 //
-// analyze-mpr appears to report STORAGE-level names, dump-mpr the current
-// public metamodel names; Mendix evidently renamed the Forms namespace to Pages
-// at some point without changing what is on disk. Most types are spelled
-// identically in both (Microflows$Microflow, Images$ImageCollection,
-// JavaActions$JavaAction, DomainModels$DomainModel, Projects$Folder…).
+// Correction, logged 2026-12-06: this table used to carry nested types
+// (DomainModels$Entity, DomainModels$Association,
+// DomainModels$CrossAssociation, Security$ModuleRole) on the theory that a
+// domain model edit might surface at that granularity. It does not. Adding an
+// entity and an attribute arrived as one Modified DomainModels$DomainModel,
+// and a new module role as Security$ModuleSecurity. Those keys could never
+// match, so they are gone. See knownNotDescribable for what that means for
+// domain model changes.
 //
-// An earlier revision of this comment claimed the two tools share one
-// vocabulary, citing Microflows$Microflow and Images$ImageCollection appearing
-// in both a real diff and a real dump. That evidence was worthless: those are
-// exactly the types where the vocabularies agree, so they cannot discriminate.
-// Until a real diff reports a page, BOTH spellings are mapped.
-//
-// Correction, logged 2026-10-22: a real diff has now reported a page, as
-// Forms$Page — mx diff speaks the storage vocabulary. That also broke name
-// resolution for every unit until dump-mpr's --unit-type filter learned to
-// translate (mx.dumpMprUnitTypes); see the design notes §6.
-//
-// Completeness is not required for correctness. A type that is neither here nor
-// in knownNotDescribable produces exactly one warning naming the string mx
-// actually emitted, so a real run tells you precisely which key to add rather
-// than silently dropping the unit.
+// Completeness is not required for correctness. A type in neither table
+// produces exactly one warning naming the string mx emitted, so a real run
+// says precisely which key to add.
 var diffTypeToMxcli = map[string]string{
-	// CONFIRMED — observed as a top-level unit in real dump-mpr output
-	// (internal/mx/testdata/dump-reviewmanagement-trim.json) and matched to a
-	// real `mxcli describe` type.
-	"Microflows$Microflow": "microflow",
-	"Pages$Page":           "page",
-	"Pages$Snippet":        "snippet",
-	"Constants$Constant":   "constant",
-	// The SAME units, spelled the way `mx analyze-mpr` reports them. See the
-	// "two vocabularies" note above the map. Correction, logged 2026-10-22:
-	// this is the spelling mx diff uses — a real page change arrived as
-	// Forms$Page — so these are the live keys and the Pages$ ones above are dead.
-	"Forms$Page":                   "page",
-	"Forms$Snippet":                "snippet",
-	"Forms$Layout":                 "layout",
+	// Documents seen in real diffs of the MERA app before the probe.
+	"Microflows$Microflow":   "microflow",
+	"Images$ImageCollection": "imagecollection",
+	"Forms$Page":             "page",
+
+	// Probe: added, diffed, named and described.
+	"Microflows$Nanoflow":                  "nanoflow",
+	"Forms$Snippet":                        "snippet",
+	"Forms$Layout":                         "layout",
+	"Constants$Constant":                   "constant",
+	"Enumerations$Enumeration":             "enumeration",
+	"JsonStructures$JsonStructure":         "jsonstructure",
+	"JavaActions$JavaAction":               "javaaction",
+	"Workflows$Workflow":                   "workflow",
+	"Queues$Queue":                         "taskqueue", // "queue" is the deprecated alias
+	"ScheduledEvents$ScheduledEvent":       "scheduledevent",
+	"RegularExpressions$RegularExpression": "regularexpression",
+	"Menus$MenuDocument":                   "menu",
+	"Rest$PublishedRestService":            "publishedrestservice",
+	"Rest$ConsumedRestService":             "consumedrestservice",
+	"Rest$ConsumedODataService":            "consumedodataservice",
+	"DatabaseConnector$DatabaseConnection": "databaseconnection",
+	"DataTransformers$DataTransformer":     "datatransformer",
+
+	// Correction, logged 2026-12-06: this was in knownNotDescribable as "mxcli
+	// has no javascriptaction type". That was true of v0.19.0. The current
+	// mxcli has one, and the probe confirmed it end to end.
+	"JavaScriptActions$JavaScriptAction": "javascriptaction",
+
+	// In the MERA app's analyze-mpr inventory (so this is the spelling mx diff
+	// uses), and a describe of a real unit rendered MDL. Not yet seen in a diff.
 	"Forms$BuildingBlock":          "buildingblock",
-	"Enumerations$Enumeration":     "enumeration",
-	"JavaActions$JavaAction":       "javaaction",
-	"JsonStructures$JsonStructure": "jsonstructure",
 	"ImportMappings$ImportMapping": "importmapping",
 	"ExportMappings$ExportMapping": "exportmapping",
 
-	// CONFIRMED type string, from real `mx diff` output rather than the dump
-	// fixture. mxcli does have a describe type for it — an earlier revision of
-	// this map wrongly assumed it did not.
-	"Images$ImageCollection": "imagecollection",
-
-	// CONFIRMED type strings that appear NESTED in dump-mpr rather than at top
-	// level, but do carry a real $QualifiedName and do have an mxcli type.
-	// Whether mx diff ever reports at this granularity is unknown — a domain
-	// model edit may well surface as DomainModels$DomainModel instead. Harmless
-	// if never hit.
-	"DomainModels$Entity":           "entity",
-	"DomainModels$Association":      "association",
-	"DomainModels$CrossAssociation": "association",
-	"Security$ModuleRole":           "modulerole",
-
-	// CONFIRMED by analyze-mpr's unit-type inventory on a real app (16 units).
-	// This was an UNVERIFIED guess and turned out right.
-	"Microflows$Nanoflow": "nanoflow",
-
-	// CONFIRMED type string from real `mx diff` output (CANValidator pair
-	// 9062fac → cc51724, 2026-10-30, where it surfaced as "unrecognised").
-	// The mxcli type is from v0.27.0's `describe --help` (the container's
-	// build; the host's v0.19.0 is older). A successful describe of a real
-	// published REST service has NOT been observed yet.
-	"Rest$PublishedRestService": "publishedrestservice",
-
-	// UNVERIFIED — the namespace is inferred from the confirmed naming pattern
-	// (<PluralNamespace>$<TypeName>), the mxcli type is from its own --help.
-	// A wrong key never matches and costs nothing; a wrong value degrades to a
-	// per-unit describe warning. Confirm and drop the marker, or delete.
-	// Pages$Layout / Pages$BuildingBlock are the dump-mpr-vocabulary twins of
-	// the confirmed Forms$ spellings above; one pair of them is dead weight.
-	"Workflows$Workflow":  "workflow",
-	"Pages$Layout":        "layout",
-	"Pages$BuildingBlock": "buildingblock",
-	"Queues$Queue":        "queue",
-
-	// Deliberately NOT mapped, though mxcli has types for them: the remaining
-	// entries in `mxcli describe --help` (settings, projectsecurity, userrole,
-	// demouser, navigation, queue, scheduledevent, restclient, odataclient,
-	// odataservice, regularexpression, databaseconnection, businesseventservice,
-	// agent, aimodel, knowledgebase, consumedmcpservice, datatransformer, menu)
-	// have no confirmed metamodel type string yet. Guessing ~18 namespaces would
-	// put fiction in a lookup table that reads as authoritative. Let the warning
-	// mechanism surface the real strings, then add them here as CONFIRMED.
+	// Not mapped because there is no real type string yet: rule,
+	// businesseventservice, publishedodataservice and consumedmcpservice could
+	// not be created in the probe. The warning mechanism will name them when a
+	// real commit contains one.
+	//
+	// CustomBlobDocuments$CustomBlobDocument is not here on purpose: one
+	// storage type covers several mxcli types. See customDocumentTypeToMxcli.
 }
 
-// knownNotDescribable lists metamodel types that legitimately produce no MDL,
+// customBlobDocumentType is the single storage type behind several mxcli
+// describe types. The probe added an AI model, an agent and a knowledge base,
+// and mx diff reported all three as this.
+const customBlobDocumentType = "CustomBlobDocuments$CustomBlobDocument"
+
+// customDocumentTypeToMxcli tells a custom blob document's real kind from its
+// dump-mpr `customDocumentType` field (mx.ResolvedUnit.CustomDocumentType).
+// All three were confirmed by the probe (diff, dump-mpr and describe).
+//
+// A consumed MCP service is probably a custom blob document too, but its
+// customDocumentType has not been seen yet. An unknown value warns once and
+// the unit ships without MDL, the same as an unrecognised diff type.
+var customDocumentTypeToMxcli = map[string]string{
+	"agenteditor.model":         "aimodel",
+	"agenteditor.agent":         "agent",
+	"agenteditor.knowledgebase": "knowledgebase",
+}
+
+// knownNotDescribable lists diff types that legitimately produce no MDL,
 // with the reason. Separating these from genuinely unknown types is what keeps
 // the warning list actionable: a warning should mean "confirm this and extend
-// the map", not "this is working as designed".
+// the map", not "this is working as designed". Each unit still ships with its
+// structuralDelta, which carries mx diff's own description of the change.
 var knownNotDescribable = map[string]string{
 	// mxcli's `module` renders the module's ENTIRE contents. Calling it here
 	// would reintroduce exactly the full-app enumeration Stage 8 exists to
-	// eliminate — a module-level change would drag in all 87 of its units.
-	// The individual changed units are reported separately anyway.
-	"Projects$Module": "mxcli `module` would render the whole module's contents",
+	// eliminate. Correction, logged 2026-12-06: this key used to be
+	// Projects$Module, the dump-mpr spelling. mx diff reported a new module as
+	// Projects$ModuleImpl, so the old key never matched.
+	"Projects$ModuleImpl": "mxcli `module` would render the whole module's contents",
 
 	"Projects$Folder": "folders have no mxcli describe type",
 
-	// Confirmed present in a real app via analyze-mpr's unit-type inventory,
-	// and absent from `mxcli describe --help`.
-	"Projects$ProjectConversion":         "a record of a past Studio Pro upgrade; nothing to review",
-	"Forms$PageTemplate":                 "no mxcli describe type",
-	"JavaScriptActions$JavaScriptAction": "mxcli has no javascriptaction type",
-	"CustomIcons$CustomIconCollection":   "no mxcli describe type",
-	"Texts$SystemTextCollection":         "no mxcli describe type",
-	"Projects$ModuleSettings":            "mxcli `settings` is project-level, not module-level",
-	"DomainModels$DomainModel":           "no mxcli describe type; entity and association changes are reported as their own units",
-	"Security$ModuleSecurity":            "no mxcli describe type; `modulerole` covers the roles individually",
+	// Confirmed present in a real app via analyze-mpr's unit-type inventory.
+	"Projects$ProjectConversion":       "a record of a past Studio Pro upgrade; nothing to review",
+	"Forms$PageTemplate":               "no mxcli describe type",
+	"CustomIcons$CustomIconCollection": "no mxcli describe type",
+	"Texts$SystemTextCollection":       "no mxcli describe type",
+	"Projects$ModuleSettings":          "mxcli `settings` is project-level, not module-level",
+
+	// Module roles arrive inside this unit, not as Security$ModuleRole units.
+	"Security$ModuleSecurity": "no mxcli describe type; structuralDelta names the changed module roles",
+
+	// DomainModels$DomainModel, Security$ProjectSecurity,
+	// Settings$ProjectSettings and Navigation$NavigationDocument used to be
+	// listed here. They are split into reviewable units instead: see
+	// expandedTypes in expand.go.
 }
 
 // ---------------------------------------------------------------------------
@@ -531,8 +531,13 @@ func (s *Server) extractDiff(ctx context.Context, r *http.Request, d Deps, req e
 	logIfNothingNamed(r, req, plans, resolveWarnings)
 
 	stages.start("describe")
+	// Domain models and the project-level documents become one unit per
+	// entity, association, user role, demo user or navigation profile.
+	plans, expandWarnings := expandContainerUnits(ctx, d, baseMpr, headMpr, plans)
+	warnings = append(warnings, expandWarnings...)
 	units, describeWarnings := describeChangeUnits(ctx, d, baseMpr, headMpr, plans)
 	warnings = append(warnings, describeWarnings...)
+	units = filterUnchanged(plans, units)
 
 	// Step 10 — the non-model half of the commit: javasource, theme,
 	// deployment and loose .json. Runs against the bare repo, which needs no
@@ -545,12 +550,17 @@ func (s *Server) extractDiff(ctx context.Context, r *http.Request, d Deps, req e
 		warnings = append(warnings, "could not compute text diffs: "+err.Error())
 	}
 
-	// Provenance. A failure to read the mxcli version must not sink an
-	// otherwise good extraction.
+	// Provenance. A failure to read either value must not sink an otherwise
+	// good extraction: the field is omitted and the warning says why.
 	stages.start("version")
 	mxcliVer, err := d.MxcliVersion(ctx)
 	if err != nil {
 		warnings = append(warnings, "could not read mxcli version: "+err.Error())
+	}
+	// Head only, like mendixVersion: the head is what is under review.
+	storageFormat, err := d.MxcliStorageFormat(ctx, headMpr)
+	if err != nil {
+		warnings = append(warnings, "could not read the .mpr storage format: "+err.Error())
 	}
 
 	stages.stop()
@@ -559,19 +569,16 @@ func (s *Server) extractDiff(ctx context.Context, r *http.Request, d Deps, req e
 		fields: []any{"path", "diff", "mendix", headInfo.MendixVersion,
 			"unitDiffs", len(diff.UnitDifferences), "changeUnits", changeKindCounts(units),
 			"textDiffs", len(textDiffs), "warnings", len(warnings)},
-		resp: s.diffResponse(headInfo.MendixVersion, bin.Version, mxcliVer, units, textDiffs, warnings),
+		resp: s.diffResponse(headInfo.MendixVersion, storageFormat, bin.Version, mxcliVer, units, textDiffs, warnings),
 	}
 }
 
 // diffResponse assembles the 200 body. RequestID is left for each caller to
 // set, since callers sharing a run (see inflight.go) each have their own.
-func (s *Server) diffResponse(mendixVersion, toolsetVersion, mxcliVer string, units []changeUnit, textDiffs []gitops.TextDiff, warnings []string) extractResponse {
+func (s *Server) diffResponse(mendixVersion, storageFormat, toolsetVersion, mxcliVer string, units []changeUnit, textDiffs []gitops.TextDiff, warnings []string) extractResponse {
 	return extractResponse{
-		MendixVersion: mendixVersion,
-		// StorageFormat is intentionally empty: mx.AnalyzeResult does not
-		// expose it, and inventing "MPRv2" would be a fabricated provenance
-		// field. Populate once analyze-mpr's raw output is confirmed to carry it.
-		StorageFormat:    "",
+		MendixVersion:    mendixVersion,
+		StorageFormat:    storageFormat,
 		MxcliVersion:     mxcliVer,
 		MxToolsetVersion: mxToolsetVersionForResponse(mendixVersion, toolsetVersion),
 		ChangeUnits:      units,
@@ -765,6 +772,14 @@ type changePlan struct {
 	mxcliType string // "" when this diff type has no mxcli equivalent
 	baseName  string
 	headName  string
+
+	// Set only by expandNavigation (see expand.go): mx diff does not say
+	// which navigation profile changed, so every profile is described and
+	// filterUnchanged drops those whose MDL is identical on both sides. A
+	// group whose units are all dropped reports its fallback instead.
+	group           int
+	dropIfUnchanged bool
+	fallback        *changeUnit
 }
 
 func planChangeUnits(diffs []mx.UnitDifference, baseNames, headNames map[string]mx.ResolvedUnit) ([]changePlan, []string) {
@@ -787,7 +802,10 @@ func planChangeUnits(diffs []mx.UnitDifference, baseNames, headNames map[string]
 			previous = baseUnit.QualifiedName
 		}
 
-		if !hasBase && !hasHead {
+		if fixed, projectLevel := projectLevelNames[ud.Type]; projectLevel {
+			// Never resolvable, and not a failure: see projectLevelNames.
+			name, module, synthesized = fixed, "", false
+		} else if !hasBase && !hasHead {
 			warnings = append(warnings, fmt.Sprintf(
 				"could not resolve a qualified name for %s id %s (%s)", ud.Type, ud.ID, ud.Change))
 		}
@@ -796,7 +814,28 @@ func planChangeUnits(diffs []mx.UnitDifference, baseNames, headNames map[string]
 		// point: an expected no-MDL type stays silent, an unrecognised one
 		// asks to be looked at.
 		mxcliType, describable := diffTypeToMxcli[ud.Type]
-		if !describable {
+		switch {
+		case ud.Type == customBlobDocumentType:
+			// The diff type alone doesn't say which kind of document this
+			// is. dump-mpr's customDocumentType does. Head first, base for a
+			// deleted unit, the same as the name above.
+			customType := headUnit.CustomDocumentType
+			if !hasHead {
+				customType = baseUnit.CustomDocumentType
+			}
+			mxcliType = customDocumentTypeToMxcli[customType]
+			if mxcliType == "" && (hasBase || hasHead) {
+				key := ud.Type + "/" + customType
+				if !unmapped[key] {
+					unmapped[key] = true
+					warnings = append(warnings, fmt.Sprintf(
+						"unrecognised custom document type %q — reported without MDL; "+
+							"add it to customDocumentTypeToMxcli", customType))
+				}
+			}
+			// Unresolved on both sides: already warned above, and there is
+			// no name to describe anyway.
+		case !describable && !expandedTypes[ud.Type]:
 			if _, expected := knownNotDescribable[ud.Type]; !expected && !unmapped[ud.Type] {
 				unmapped[ud.Type] = true
 				warnings = append(warnings, fmt.Sprintf(
@@ -813,7 +852,7 @@ func planChangeUnits(diffs []mx.UnitDifference, baseNames, headNames map[string]
 				PreviousQualifiedName:    previous,
 				QualifiedNameSynthesized: synthesized,
 				ChangeKind:               ud.Change,
-				StructuralDelta:          ud.Raw,
+				StructuralDelta:          maskSecrets(ud.Raw), // see redact.go
 			},
 			mxcliType: mxcliType,
 			baseName:  baseUnit.QualifiedName,
@@ -875,6 +914,13 @@ func describeOne(ctx context.Context, d Deps, baseMpr, headMpr string, p changeP
 		return out
 	}
 
+	// Image collections ship metadata only, never image bytes: images.go.
+	var baseImages, headImages map[string]bool
+	wholeCollection := p.unit.ChangeKind == "Added" || p.unit.ChangeKind == "Deleted"
+	if p.mxcliType == "imagecollection" {
+		baseImages, headImages = changedImages(p.unit.StructuralDelta)
+	}
+
 	if p.unit.ChangeKind != "Added" && p.baseName != "" {
 		mdl, err := d.Describe(ctx, mxcli.DescribeRequest{
 			MprPath: baseMpr, UnitType: p.mxcliType, QualifiedName: p.baseName,
@@ -883,6 +929,9 @@ func describeOne(ctx context.Context, d Deps, baseMpr, headMpr string, p changeP
 			// manual §1.4's core rule: one bad unit never fails the batch.
 			out.warnings = append(out.warnings, "describe base "+p.baseName+": "+err.Error())
 		} else {
+			if p.mxcliType == "imagecollection" {
+				mdl = summarizeImageCollection(mdl, baseImages, wholeCollection)
+			}
 			out.unit.BeforeMdl = mdl
 		}
 	}
@@ -894,6 +943,9 @@ func describeOne(ctx context.Context, d Deps, baseMpr, headMpr string, p changeP
 		if err != nil {
 			out.warnings = append(out.warnings, "describe head "+p.headName+": "+err.Error())
 		} else {
+			if p.mxcliType == "imagecollection" {
+				mdl = summarizeImageCollection(mdl, headImages, wholeCollection)
+			}
 			out.unit.AfterMdl = mdl
 		}
 	}

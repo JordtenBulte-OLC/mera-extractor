@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 	"testing"
@@ -81,12 +82,22 @@ func TestExtract_Integration(t *testing.T) {
 	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
 		t.Fatalf("decode: %v", err)
 	}
+	assertNoImageBytes(t, resp)
 
 	// --- provenance -------------------------------------------------------
-	t.Logf("mendixVersion=%q mxToolsetVersion=%q mxcliVersion=%q",
-		resp.MendixVersion, resp.MxToolsetVersion, resp.MxcliVersion)
+	t.Logf("mendixVersion=%q mxToolsetVersion=%q mxcliVersion=%q storageFormat=%q",
+		resp.MendixVersion, resp.MxToolsetVersion, resp.MxcliVersion, resp.StorageFormat)
 	if resp.MendixVersion == "" {
 		t.Error("mendixVersion is empty — mx show-version did not report a version")
+	}
+	// Bare tag, not `mxcli --version`'s sentence (Stage 8 follow-up 3).
+	if !regexp.MustCompile(`^v\d+\.\d+\.\d+\S*$`).MatchString(resp.MxcliVersion) {
+		t.Errorf("mxcliVersion = %q, want a bare tag like v0.29.0", resp.MxcliVersion)
+	}
+	// The test apps are MPRv2 (Mendix 10.18+ default). An MPRv1 app would
+	// legitimately say "MPRv1"; anything else means the read failed.
+	if resp.StorageFormat != "MPRv1" && resp.StorageFormat != "MPRv2" {
+		t.Errorf("storageFormat = %q, want MPRv1 or MPRv2; warnings: %v", resp.StorageFormat, resp.Warnings)
 	}
 	// A 200 already proves a binary was selected (a resolve failure is the 422
 	// caught above). mxToolsetVersion is omitted in the normal exact-match
@@ -416,6 +427,7 @@ func TestExtract_SparseCheckoutNames_Integration(t *testing.T) {
 	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
 		t.Fatalf("decode: %v", err)
 	}
+	assertNoImageBytes(t, resp)
 	for _, warn := range resp.Warnings {
 		t.Logf("WARNING: %s", warn)
 		if strings.Contains(warn, "could not resolve") {
@@ -428,8 +440,13 @@ func TestExtract_SparseCheckoutNames_Integration(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	//
+	// .mxcli is not checked out. mxcli creates it at run time: since at least
+	// v0.29.0, `describe` writes a unit index cache (.mxcli/cache,
+	// unit-index-2.idx) next to the .mpr. Seen 2026-12-06, when this check
+	// started failing after an mxcli upgrade.
 	for _, e := range entries {
-		if n := e.Name(); n != ".git" && n != "mprcontents" && !strings.HasSuffix(n, ".mpr") {
+		if n := e.Name(); n != ".git" && n != "mprcontents" && n != ".mxcli" && !strings.HasSuffix(n, ".mpr") {
 			t.Errorf("head worktree contains %q — not the model-only sparse set this test is meant to cover", n)
 		}
 	}
@@ -438,7 +455,7 @@ func TestExtract_SparseCheckoutNames_Integration(t *testing.T) {
 	seen := map[string]int{}
 	for _, u := range resp.ChangeUnits {
 		kind := map[string]string{
-			"Microflows$Microflow": "microflow", "Forms$Page": "page", "Pages$Page": "page",
+			"Microflows$Microflow": "microflow", "Forms$Page": "page",
 		}[u.UnitType]
 		if kind == "" {
 			continue
@@ -512,4 +529,24 @@ func dumpUnitIDs(t *testing.T, bin mx.Binary, mprPath, unitType string) map[stri
 		ids[u.ID] = true
 	}
 	return ids
+}
+
+// assertNoImageBytes holds every real run to the metadata-only rule for image
+// collections (images.go). Both commit pairs on the test repo touch
+// ApplicationAdministration.Images, whose full MDL is 387 KB of base64.
+func assertNoImageBytes(t *testing.T, resp extractResponse) {
+	t.Helper()
+	for _, u := range resp.ChangeUnits {
+		for side, mdl := range map[string]string{"before": u.BeforeMdl, "after": u.AfterMdl} {
+			if longBase64.MatchString(mdl) {
+				t.Errorf("%s %s MDL still carries base64 data", u.QualifiedName, side)
+			}
+			if u.UnitType == "Images$ImageCollection" {
+				t.Logf("image collection %s %s MDL, %d bytes:\n%s", u.QualifiedName, side, len(mdl), mdl)
+				if len(mdl) > 4096 {
+					t.Errorf("%s %s MDL is %d bytes; metadata only should be far smaller", u.QualifiedName, side, len(mdl))
+				}
+			}
+		}
+	}
 }
