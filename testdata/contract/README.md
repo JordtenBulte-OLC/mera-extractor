@@ -18,10 +18,18 @@ table in `MERA-stage9.md` §8. Re-capture when a response shape changes.
 | `admin-logs.json` | `GET /admin/logs?lines=3&file=…` |
 | `admin-logs-400.json` | `GET /admin/logs?lines=0` |
 | `admin-logs-files.json` | `GET /admin/logs/files` |
+| `admin-versions.json` | `GET /admin/versions` (stage 9 Phase 5): seven seeded, 11.10.0 reinstalled, 11.16.0 added |
+| `admin-versions-post-202.json` | `POST /admin/versions {"version":"11.16.0"}` |
+| `admin-job-running.json` | that install, 3 s in |
+| `admin-job-mx-install.json` | that install, finished (`logTail` is the last 200 lines) |
+| `admin-job-mx-remove.json` | `DELETE /admin/versions/11.10.0`'s job |
+| `admin-mxcli.json` | `GET /admin/mxcli` |
+| `admin-mxcli-activate.json` | `POST /admin/mxcli/activate` |
+| `admin-mxcli-delete-active-409.json` | `DELETE /admin/mxcli/{active}` |
 
 The job IDs inside expired long ago and unlock nothing. Not captured yet:
-`429` (needs `MERA_MAX_JOBS` runs at once), a populated admin job (Phase 5),
-and `GET /admin/logs/files/{name}`, which is the file itself as
+`429` (needs `MERA_MAX_JOBS` runs at once), `507` from `POST /admin/versions`
+(needs a disk below `MERA_MIN_FREE_BYTES`; covered by a unit test), and `GET /admin/logs/files/{name}`, which is the file itself as
 `text/plain` with `Content-Disposition: attachment`. Note `extract-poll-failed.json`
 carries `"internal error"` for a 502: see design notes §7 item 9 before
 building error handling on that text.

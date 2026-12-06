@@ -421,6 +421,10 @@ old image) report `"validation":"none"`.
 ### `POST /admin/versions` `{"version":"11.16.0"}`
 - `400` if not version-like. **Export and reuse** `mx.isVersionLike`; do not
   write a second validator.
+  *Correction, logged 2026-12-06:* reused as asked, but it checked only the
+  first two segments, so `11.13.0/../../etc` passed: a path traversal once the
+  name comes from a request. Tightened in place (every character
+  `[0-9A-Za-z.-]`), still the one validator.
 - `409` if already installed, or if a job for that version is queued or
   running.
 - `507 Insufficient Storage` if free space on `/work` or `/opt/mx` is below
@@ -434,6 +438,11 @@ The job, in order:
    main log.
 2. **Smoke test:** the staged `modeler/mx` must start (reuse what
    `fetch-mx.sh probe` runs) and exit 0. Record `validation: "smoke"`.
+   *Correction, logged 2026-12-06:* real `mx --help` exits **1** (so do
+   `diff --help` and `--version`), on all seven versions, checked in the
+   container. "Exit 0" would fail every real install. The smoke test accepts
+   exit 0 or 1, never a signal, rejects the two crash signatures, and requires
+   the help text to list a `diff` command. See design notes §11.
 3. `os.Rename` the staged version tree to `/opt/mx/<v>`. Write `.mera.json`.
 4. `fetch-mx.sh clean <v>` to drop the scratch.
 5. On any failure: remove the staging dir and scratch, job `failed`.
@@ -502,14 +511,33 @@ removed.
 - mxcli activate is atomic: a reader resolving `current` in a loop during
   activation never sees a missing file.
 
+*Built 2026-12-06.* Every test above exists (`internal/versions`,
+`internal/api/adminversions_test.go`, `internal/mx` for the staging dirs),
+plus mutation checks (without the process-group kill, the timeout test finds
+the fake script's child alive). Image 321 MB, down from carrying seven
+versions. Decisions and corrections: design notes §11.
+
 ### Verify
-- [ ] Fresh volume, start container → seed installs run, `/health` lists them.
+- [x] Fresh volume, start container → seed installs run, `/health` lists them.
+      *2026-12-06:* mxcli v0.35.0 (sha256 matched GitHub's digest) in 5 s,
+      then 11.15.0 … 11.10.0 in 65–92 s each, 160–164 MB each;
+      `verify-mx-matrix.sh` waited on `/admin/jobs` and passed. A real
+      extraction on the seeded 11.13.0 was byte-identical to the
+      pre-stage-9 baseline (requestId aside).
 - [ ] Install 11.16.0 (MERA itself is on 11.16.0 and it is not in the seed
       list today), then run a real extraction on an 11.16.0 commit pair. Only
       then mark it `diff`.
-- [ ] Remove a version while idle → gone from `/health`.
-- [ ] Kill the container mid-install → restart → staging removed, no ghost
-      version.
+      *2026-12-06: installed* (68 s, smoke passed, the same 31 trim candidates
+      moved aside as for 11.13.0, none absent). The extraction is open: it
+      needs an 11.16.0 commit pair, and the integration repo is 11.13.0.
+- [x] Remove a version while idle → gone from `/health`.
+      *2026-12-06:* `DELETE 11.10.0` → 202, gone from `/health` before the
+      job ran; reinstalled with `POST` afterwards.
+- [x] Kill the container mid-install → restart → staging removed, no ghost
+      version. *2026-12-06:* killed twice: mid-download (partial tarball in
+      scratch) and mid-copy into staging (a 165 MB
+      `.staging-11.15.0-…`). Each restart's sweep logged the removals;
+      `/health` showed no 11.15.0 until its install completed.
 
 ---
 

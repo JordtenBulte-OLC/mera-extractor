@@ -1,8 +1,29 @@
 # mera-extractor
 Uses `mxcli` alpha project by `Mendix Labs` and actual Mendix binaries to extract changes and analyze them
 
-# Implementing new Mendix version
-`./scrips/fetch-mx.sh` is created to extract and trim actual Mendix binaries that are use for `mx diff`
+# Mendix versions and mxcli
+The Mendix toolsets (`mx`) and `mxcli` live on Docker volumes (`mera-mx`,
+`mera-mxcli`), not in the image. On a fresh volume the extractor installs mxcli
+and every version in `mx-versions.txt` (the seed list) at startup, one job at a
+time; that takes a few minutes per version. After that, manage them with the
+admin key:
+
+```bash
+A="Authorization: Bearer $(cat secrets/mera_admin_key)"
+curl -H "$A" localhost:8081/admin/versions                         # installed mx versions
+curl -H "$A" -d '{"version":"11.16.0"}' localhost:8081/admin/versions   # install one (a job)
+curl -H "$A" -X DELETE localhost:8081/admin/versions/11.10.0        # remove one
+curl -H "$A" localhost:8081/admin/jobs                             # job progress and logs
+curl -H "$A" localhost:8081/admin/mxcli                            # active and installed mxcli
+curl -H "$A" -d '{"version":"latest"}' localhost:8081/admin/mxcli       # install (not activate)
+curl -H "$A" -d '{"version":"v0.36.0"}' localhost:8081/admin/mxcli/activate
+```
+
+Installs run `scripts/fetch-mx.sh add-trimmed-version`, which downloads and trims
+the real Mendix release. A new version is marked `"validation":"smoke"` (mx
+starts); mark it `"diff"` only after a real extraction on that version checked
+out: `POST /admin/versions/{v}/validation {"validation":"diff"}`. Details:
+`.ai-context/MERA-stage9.md` Phase 5.
 
 # known issues
 - Works for diff on the same Mendix version. Only a small subset of Mendix version is supported (see mx-versions.txt)
@@ -42,7 +63,8 @@ docker compose ps                # status
 docker compose logs -f           # follow container output (also ./logs/extractor.log)
 docker compose restart           # restart without rebuilding
 docker compose down              # stop and remove the container
-docker compose down -v           # ...and also drop the mera-work clone volume
+docker compose down -v           # ...and drop the volumes: clones, AND the installed
+                                 # versions (the next start downloads them again)
 ```
 
 Debug build (delve on `127.0.0.1:2345`; process waits until the IDE attaches and continues):

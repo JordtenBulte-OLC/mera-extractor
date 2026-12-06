@@ -51,11 +51,24 @@ func SetMaxConcurrent(n int) {
 	sem = make(chan struct{}, n)
 }
 
+// binary is the mxcli executable. "mxcli" (PATH) unless main sets it.
+var binary = "mxcli"
+
+// SetBinary points every mxcli call at path. Since stage 9 Phase 5, main sets
+// MERA_MXCLI_BIN (default /opt/mxcli/current/mxcli): a symlink swapped
+// atomically by POST /admin/mxcli/activate, so the path never changes while
+// the binary behind it does. Call before serving.
+func SetBinary(path string) {
+	if path != "" {
+		binary = path
+	}
+}
+
 func run(ctx context.Context, timeout time.Duration, args ...string) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
-	cmd := exec.CommandContext(ctx, "mxcli", args...)
+	cmd := exec.CommandContext(ctx, binary, args...)
 	out, err := cmd.Output()
 	if err != nil {
 		var ee *exec.ExitError

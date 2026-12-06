@@ -37,8 +37,19 @@ services:
       # Set in the Dockerfile via WORKDIR, restated here so it is visible.
       MERA_WORK_ROOT: "/work"
 
-      # Where the trimmed mx binaries live in the image. Absolute, always.
+      # Where the trimmed mx toolsets live: the mera-mx volume below.
+      # Absolute, always.
       MERA_MX_ROOT: "/opt/mx"
+
+      # Versions on volumes (MERA-stage9.md Phase 5). mx toolsets and mxcli
+      # builds are installed at runtime by admin jobs (POST /admin/versions,
+      # POST /admin/mxcli), not baked into the image. On a fresh volume the
+      # extractor seeds itself at startup: mxcli MXCLI_VERSION (default
+      # latest), then every version in mx-versions.txt, one job at a time.
+      # Follow it with GET /admin/jobs; /health lists each version as it lands.
+      # MXCLI_VERSION: "latest"
+      # Per mx install (download ~1.6 GB, extract, trim). Default 30m.
+      # MERA_MX_INSTALL_TIMEOUT: "30m"
 
       # Deliberately NOT NumCPU(): inside a container with a CPU limit,
       # runtime.NumCPU() reports the HOST's core count and overstates what
@@ -73,7 +84,8 @@ services:
       # MERA_MAX_JOBS: "2"
 
       # GET /admin/status warns when free space on /work or /opt/mx drops
-      # below this (bytes); Phase 5 will refuse an mx install below it.
+      # below this (bytes), and POST /admin/versions answers 507 below it: an
+      # install needs ~1.6 GB of scratch under /work while it runs.
       # MERA_MIN_FREE_BYTES: "3221225472"   # 3 GiB
 
       # Bearer keys (MERA-stage9.md Phase 2), read from the Docker secrets
@@ -105,6 +117,11 @@ services:
       # drops it wholesale.
       - mera-work:/work
       - ./logs:/var/log/mera-extractor
+      # Installed mx toolsets (~200 MB each, trimmed) and mxcli builds. They
+      # survive rebuilds; `docker compose down -v` drops them, and the next
+      # start seeds again (several GB of downloads).
+      - mera-mx:/opt/mx
+      - mera-mxcli:/opt/mxcli
 
     # mx is .NET and reads a whole Mendix model into memory. 2G is comfortable
     # for a ~1,000-unit app; drop it and you get an OOM kill that surfaces as a
@@ -163,6 +180,8 @@ services:
 
 volumes:
   mera-work:
+  mera-mx:
+  mera-mxcli:
 
 # Files under ./secrets/ (git-ignored, docker-ignored). Without swarm, compose
 # bind-mounts each file with its host owner and mode, so it must be readable

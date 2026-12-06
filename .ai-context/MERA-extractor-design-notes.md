@@ -410,3 +410,27 @@ Spec: `MERA-stage9.md` Phase 4. Code: `internal/api/adminstatus.go`, `adminjobs.
 - **Admin job store** keeps the last 50, but never drops a queued or running job to make room. Phase 4 has no producers, so `adminJobStore.add` shows in deadcode until Phase 5 uses it.
 
 **Redaction check:** `TestAdmin_LogsNeverHoldThePATOrTheKey` runs a full async `/extract`, succeeding and failing, with a recognisable PAT in the body and in the repo URL, plus the service key and a mistyped key, and asserts no 12-byte window of any of them reaches the log. It passed without changes to any log call site.
+
+---
+
+## 11. Versions on volumes (stage 9 Phase 5, 2026-12-06)
+
+Spec: `MERA-stage9.md` Phase 5. Code: `internal/versions` (disk layout, the installer, mxcli downloads, the startup sweep), `internal/api/adminversions.go` (endpoints, seeding), `adminjobs.go` (the worker), `leases.go`.
+
+**Shape.** `internal/versions` knows the disk and the tools and nothing about HTTP; `internal/api` owns the job queue, the leases and the rules for when an operation is allowed. Every install builds under a dot-name (`/opt/mx/.staging-<v>-<n>`, `/opt/mxcli/.staging-<tag>-<n>`), checks it, then `os.Rename`s it into place. A dot-name is invisible to `mx.ListVersions` and to the mxcli listing by construction (locked in by `TestListVersions_IgnoresStagingAndTrash`), so nothing needs a lock between installer and resolver. Removal is the mirror: rename to `.trash-<v>-<ts>` (instantly invisible), delete in a job. The startup sweep (`versions.Sweep`, before seeding, before serving) removes dot-names and the fetch scratch, so a crash leaves nothing that survives a restart.
+
+**Jobs.** One worker goroutine, FIFO, started on first use; `enqueueAdmin` checks for a queued or running job with a conflicting kind and the same target and adds in one locked step (two identical POSTs cannot both pass). Each job line goes to the job's `logTail` (last 200) and the main log as `admin job=adm_… | <line>`. curl's `--progress-bar` redraws (`\r`-separated, including its opening `#=#=#`, which slipped past the first filter in the first container run) are dropped, or a 1.6 GB download would push everything else out of the tail.
+
+**Leases.** `/extract` takes a lease on the bootstrap version (`mx.Highest`, used by `PrepareMpr`) and on the head's version (if different) and holds both to the end of the run, so `inUse` counts runs. `DELETE` checks the count and renames under the same mutex, then marks the version *gone*: a run that picked it with `Highest` a moment before is refused with a 503 (retry) rather than exec'ing a path that is being renamed away. Reinstalling clears the mark.
+
+**Decisions and corrections:**
+- **Smoke test, corrected.** The spec said the staged mx "must start and exit 0". Real `mx --help` exits **1**, as do `diff --help` and `--version`, on all seven versions, checked in the container. `versions.Smoke` accepts exit 0 or 1 (never a signal), rejects fetch-mx.sh's two crash signatures, and requires `--help` to list a `diff` command, which all seven do. Tested: a fake mx that exits 2, is killed, lacks `diff`, or prints "Unhandled exception" fails it.
+- **`IsVersionLike`, corrected.** The spec said to reuse it as the validator for `POST /admin/versions`. It checked only the first two segments, so `11.13.0/../../etc` passed: harmless for directory entry names, a path traversal for a request body. Now every character must be `[0-9A-Za-z.-]`, max 64. Reused, not duplicated.
+- **`.mera.json` is written before the rename**, not after as the spec lists it, so a version appears with its metadata in one atomic step. Versions without one (copied from an older image) report `validation: "none"`, `installedAt: null`, and a size from one walk per process.
+- **503 and 507 bodies are not masked** (`publicErrorMessage`): they are this service's own text about its own state (low disk, removed version, full queue) and useless as "internal error". Every other 5xx is still masked.
+- **Low space is checked twice**: at `POST` (507) and again when the queued job starts, which may be much later.
+- **`POST /admin/mxcli/activate` is synchronous** (one rename) and refused with 409 while any extraction runs: not for safety (the swap is atomic) but so one extraction's output never comes from two mxcli builds. `DELETE /admin/mxcli/{v}` is synchronous too (one directory).
+- **mxcli downloads** use the GitHub releases API; each asset carries a GitHub-computed `digest: sha256:…`, which is verified, and the SHA-256 is logged either way. Installing a tag that is already there (what "install latest" means when it is) is a successful no-op.
+- **Seeding** queues mxcli first (when `/opt/mxcli` has none: install and activate), then one install per `mx-versions.txt` line when `/opt/mx` has none. If mxcli builds exist but none is active (killed between install and activate), the newest is activated with no download.
+- **Configuration.** `MERA_MXCLI_ROOT` (`/opt/mxcli`), `MERA_MXCLI_BIN` (default `<root>/current/mxcli`), `MERA_FETCH_MX`, `MERA_MX_SEED_FILE`, `MX_FETCH_SCRATCH` (`/work/.mx-fetch-scratch`), `MERA_MX_INSTALL_TIMEOUT` (30m), `MXCLI_VERSION` (seed, `latest`). The image sets the paths; `.env` sets host paths for `go run .`.
+- **Timeouts kill the tree.** fetch-mx.sh is bash running curl and tar; commands run in their own process group (as gitops does for git). Mutation-checked: without it, the timeout test finds the fake script's child still alive.

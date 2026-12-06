@@ -136,6 +136,11 @@ func (s *Server) handleAdminStatus(w http.ResponseWriter, r *http.Request) {
 		st.Mxcli.Active = v
 		st.Mxcli.Installed = []string{v}
 	}
+	if s.Mxcli != nil {
+		if list, err := s.Mxcli.List(); err == nil {
+			st.Mxcli.Installed = append([]string{}, list...)
+		}
+	}
 
 	if bins, err := d.MxListVersions(s.MxRoot); err != nil {
 		warn("mx versions: %v", err)
@@ -152,7 +157,7 @@ func (s *Server) handleAdminStatus(w http.ResponseWriter, r *http.Request) {
 	// install. A filesystem we cannot stat is a warning, not a failure.
 	space := func(key, path string) *diskInfo {
 		di := &diskInfo{Path: path}
-		free, total, err := diskSpace(path)
+		free, total, err := d.DiskSpace(path)
 		if err != nil {
 			warn("disk %s (%s): %v", key, path, err)
 			return di

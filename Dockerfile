@@ -14,41 +14,84 @@ COPY . .
 ARG GIT_SHA=unknown
 RUN CGO_ENABLED=0 go build -ldflags "-X main.version=${GIT_SHA}" -o /out/extractor .
 
-# ---------- stage 2: mx/mxbuild acquisition, trimmed before it ever
-# reaches the final image ----------
+# ---------- stage 2: the image ----------
 #
-# Runs fetch-mx.sh's inspect + trial-trim + finalize chain
-# (add-trimmed-version) once per line of mx-versions.txt, then discards
-# each version's scratch download/extraction/trimmed-aside leftovers
-# immediately with 'clean' — keeps peak disk use during this stage bounded
-# to roughly one version's ~1.6G untrimmed extraction at a time, not N.
-#
-# Uses the SAME base image as the final stage on purpose: trial-trim's own
-# baseline check actually runs mx to confirm it starts (see fetch-mx.sh),
-# so validating it here means validating it against the real target
-# environment — not a different OS/libc combination that happens to also
-# have libicu.
-FROM debian:bookworm-slim AS mx-fetch
+# Correction, logged 2026-12-06 (stage 9 Phase 5): this image used to carry
+# every Mendix version in mx-versions.txt, fetched and trimmed in an mx-fetch
+# stage during the build. That stage's 1.6 GB-per-version downloads are where
+# the 100+ GB of Docker build cache came from, and adding a version meant a
+# rebuild. Versions now live on the mera-mx volume (/opt/mx) and are installed
+# at runtime by an admin job running the same fetch-mx.sh, so this image
+# carries the installer instead of its output. mxcli likewise lives on the
+# mera-mxcli volume (/opt/mxcli). mx-versions.txt is the seed list: installed
+# at startup when /opt/mx is empty. For an offline image with the versions
+# inside, build the `bundled` target below.
+FROM debian:bookworm-slim AS runtime
+ARG TARGETARCH=amd64
 
-# libicu72 confirmed correct for bookworm (packages.debian.org/bookworm/libicu72).
-# mx/mxbuild needs real ICU data, not the invariant-globalization workaround —
-# this build hardcodes loading the 'en-us' culture at startup (see
-# fetch-mx.sh's header comment for how that was confirmed).
+# git for /extract; curl, tar, gzip, coreutils for fetch-mx.sh (run by the
+# install job); libicu72 for mx itself (bookworm's ICU, confirmed:
+# packages.debian.org/bookworm/libicu72 — mx needs real ICU data, see
+# fetch-mx.sh's header for why invariant globalization does not work).
 RUN apt-get update && apt-get install -y --no-install-recommends \
-      curl \
-      ca-certificates \
-      tar \
+      git ca-certificates curl tar gzip coreutils findutils \
       libicu72 \
     && rm -rf /var/lib/apt/lists/*
 
+COPY scripts/fetch-mx.sh mx-versions.txt /usr/local/lib/mera/
+
+# The compiled binary from stage 1. No Go toolchain in this image.
+COPY --from=build /out/extractor /usr/local/bin/extractor
+
+# /opt/mx and /opt/mxcli exist and belong to the extractor user BEFORE the
+# volumes are mounted: a fresh named volume copies the ownership (and the
+# contents) of the image directory it is mounted on. Created as root, every
+# install would fail with a permission error that looks like a download
+# problem.
+RUN useradd -m -u 10001 extractor \
+    && mkdir -p /opt/mx /opt/mxcli /work \
+    && chown 10001:10001 /opt/mx /opt/mxcli /work
+USER extractor
+WORKDIR /work
+ENV MERA_WORK_ROOT=/work \
+    MERA_MX_ROOT=/opt/mx \
+    MERA_MXCLI_ROOT=/opt/mxcli \
+    MERA_FETCH_MX=/usr/local/lib/mera/fetch-mx.sh \
+    MERA_MX_SEED_FILE=/usr/local/lib/mera/mx-versions.txt \
+    MX_FETCH_SCRATCH=/work/.mx-fetch-scratch
+
+# mx / mxbuild are .NET. On an unhandled crash — a stack overflow in
+# MprStats on some models does exactly this (see MERA-session-status.md's
+# analyze-mpr incident) — the runtime's createdump writes a full-heap
+# minidump, ~1.8 GB, into the child's working directory under /work. We do
+# not debug the .NET side from cores; turn them off. The kernel-core path is
+# closed separately by `ulimits: core: 0` in docker-compose.yml.
+ENV DOTNET_DbgEnableMiniDump=0
+
+EXPOSE 8080
+ENTRYPOINT ["/usr/local/bin/extractor"]
+
+# ---------- optional: an offline image with the versions inside ----------
+#
+#   docker build --target bundled -t mera-extractor:bundled .
+#
+# Not built by default (compose targets `runtime`). The mx-fetch stage runs
+# fetch-mx.sh add-trimmed-version once per line of mx-versions.txt, discarding
+# each version's ~1.6 GB scratch right away. The bundled image puts the results
+# and an mxcli in /opt/mx and /opt/mxcli; mounted on fresh volumes, Docker
+# copies them in, so the startup seed finds versions already there and
+# downloads nothing.
+#
+# Same base image as `runtime` on purpose: trial-trim actually runs mx to
+# confirm it starts, so it is validated against the real target environment.
+FROM debian:bookworm-slim AS mx-fetch
+RUN apt-get update && apt-get install -y --no-install-recommends \
+      curl ca-certificates tar libicu72 \
+    && rm -rf /var/lib/apt/lists/*
 WORKDIR /build
 COPY scripts/fetch-mx.sh mx-versions.txt ./
-
-# Explicit, not the git-toplevel fallback fetch-mx.sh uses by default —
-# there's no .git in this build context (and there shouldn't be).
 ENV MX_FETCH_SCRATCH=/build/.mx-fetch-scratch
 ENV MX_BINARIES_DIR=/build/.mx-binaries
-
 RUN --mount=type=cache,target=/mxcache,sharing=locked \
     set -eux; \
     chmod +x fetch-mx.sh; \
@@ -71,55 +114,24 @@ RUN --mount=type=cache,target=/mxcache,sharing=locked \
       || { echo "mx-versions.txt produced no versions"; exit 1; }; \
     du -sh /build/.mx-binaries/*
 
-# ---------- stage 3: the actual image ----------
-FROM debian:bookworm-slim AS runtime
+FROM runtime AS bundled
 ARG TARGETARCH=amd64
-
-RUN apt-get update && apt-get install -y --no-install-recommends \
-      git ca-certificates curl \
-      libicu72 \
-    && rm -rf /var/lib/apt/lists/*
-
-# --- mxcli: latest by default, pinnable from CI. See manual §1.3a ---
 ARG MXCLI_VERSION=latest
+COPY --from=mx-fetch --chown=10001:10001 /build/.mx-binaries /opt/mx
+# Same layout the runtime installer writes: /opt/mxcli/<tag>/mxcli + current.
 RUN set -eux; \
     if [ "$MXCLI_VERSION" = "latest" ]; then \
       url="https://github.com/mendixlabs/mxcli/releases/latest/download/mxcli-linux-${TARGETARCH}"; \
     else \
       url="https://github.com/mendixlabs/mxcli/releases/download/${MXCLI_VERSION}/mxcli-linux-${TARGETARCH}"; \
     fi; \
-    curl -fsSL --retry 3 --retry-delay 2 -o /usr/local/bin/mxcli "$url"; \
-    chmod +x /usr/local/bin/mxcli; \
-    { mxcli --version || mxcli version; } > /etc/mxcli.version 2>&1; \
-    cat /etc/mxcli.version
-
-# --- mx/mxbuild: one trimmed binary per Mendix version, copied from the
-# mx-fetch stage above. ONLY the finalized .mx-binaries/<version>/ trees
-# land here — the download, the untrimmed ~1.6G extraction, and the
-# trimmed-aside leftovers from stage 2 never reach this image, because
-# that entire stage is discarded once the build finishes. See
-# scripts/fetch-mx.sh's TRIM_CANDIDATES comment for exactly what got cut
-# from each version and how each cut was validated.
-COPY --from=mx-fetch /build/.mx-binaries /opt/mx
-
-# The compiled binary from stage 1. No Go toolchain in this image.
-COPY --from=build /out/extractor /usr/local/bin/extractor
-
-RUN useradd -m -u 10001 extractor
-USER extractor
-WORKDIR /work
-ENV MERA_WORK_ROOT=/work
-
-# mx / mxbuild are .NET. On an unhandled crash — a stack overflow in
-# MprStats on some models does exactly this (see MERA-session-status.md's
-# analyze-mpr incident) — the runtime's createdump writes a full-heap
-# minidump, ~1.8 GB, into the child's working directory under /work. We do
-# not debug the .NET side from cores; turn them off. The kernel-core path is
-# closed separately by `ulimits: core: 0` in docker-compose.yml.
-ENV DOTNET_DbgEnableMiniDump=0
-
-EXPOSE 8080
-ENTRYPOINT ["/usr/local/bin/extractor"]
+    curl -fsSL --retry 3 --retry-delay 2 -o /tmp/mxcli "$url"; \
+    chmod +x /tmp/mxcli; \
+    tag="$(/tmp/mxcli --version | grep -o 'v[0-9][0-9.]*[0-9A-Za-z.-]*' | head -1)"; \
+    mkdir -p "/opt/mxcli/$tag"; \
+    mv /tmp/mxcli "/opt/mxcli/$tag/mxcli"; \
+    ln -s "$tag" /opt/mxcli/current; \
+    ls -l /opt/mxcli
 
 ## Debug configuration
 

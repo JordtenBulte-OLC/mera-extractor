@@ -398,6 +398,13 @@ func (s *Server) extractDiff(ctx context.Context, r *http.Request, d Deps, req e
 		return fail(http.StatusInternalServerError,
 			fmt.Errorf("no usable mx binary under %s: %w", describeMxRoot(s.MxRoot), err))
 	}
+	// Leases keep DELETE /admin/versions/{v} from removing a version this
+	// run is executing (leases.go). Held until the run ends.
+	releaseBoot, err := s.mxLeases.acquire(boot.Version)
+	defer releaseBoot()
+	if err != nil {
+		return fail(http.StatusServiceUnavailable, err)
+	}
 
 	headMpr, headInfo, err := d.PrepareMpr(ctx, boot, clone.HeadDir)
 	if err != nil {
@@ -434,6 +441,16 @@ func (s *Server) extractDiff(ctx context.Context, r *http.Request, d Deps, req e
 			baseInfo.MendixVersion, headInfo.MendixVersion))
 	}
 
+	// Lease first, then resolve: a version removed in between is then either
+	// refused here or already gone from MxResolve, never half-used. One lease
+	// per version per run, so inUse counts runs.
+	if headInfo.MendixVersion != boot.Version {
+		releaseBin, err := s.mxLeases.acquire(headInfo.MendixVersion)
+		defer releaseBin()
+		if err != nil {
+			return fail(http.StatusServiceUnavailable, err)
+		}
+	}
 	bin, err := d.MxResolve(s.MxRoot, headInfo.MendixVersion)
 	if err != nil {
 		// manual §1.3: fail loudly, never substitute a nearby version.

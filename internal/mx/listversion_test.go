@@ -57,7 +57,7 @@ func TestListVersions_SortsNumericallyNotAsStrings(t *testing.T) {
 	}
 }
 
-// The concrete reason isVersionLike exists: .mx-binaries still contains a
+// The concrete reason IsVersionLike exists: .mx-binaries still contains a
 // `tmp/` staging folder from early manual work. Without a name check it would
 // be advertised as a supported Mendix version, and parseVersion would sort it
 // as 0.0.0 because it discards Atoi errors.
@@ -199,10 +199,29 @@ func TestIsVersionLike(t *testing.T) {
 		"-1.0":         false,
 		"1.-1":         false,
 		"v11.13":       false,
+		// It names a directory under /opt/mx from a request body.
+		"11.13.0/../../etc": false,
+		"11.13/x":           false,
+		"11.13.0 x":         false,
+		"11.13.0\x00":       false,
+		"11.13.\\..":        false,
 	}
 	for name, want := range cases {
-		if got := isVersionLike(name); got != want {
-			t.Errorf("isVersionLike(%q) = %v, want %v", name, got, want)
+		if got := IsVersionLike(name); got != want {
+			t.Errorf("IsVersionLike(%q) = %v, want %v", name, got, want)
 		}
+	}
+}
+
+// Stage 9 Phase 5 stages an install under /opt/mx/.staging-<v>-<job>, with a
+// complete modeler/mx inside. It must stay invisible until renamed into place.
+func TestListVersions_IgnoresStagingAndTrash(t *testing.T) {
+	root := mxRootWith(t, []string{"11.13.0", ".staging-11.16.0-adm_1", ".trash-11.12.0-17"}, nil)
+	got, err := ListVersions(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"11.13.0"}; !reflect.DeepEqual(versionsOf(got), want) {
+		t.Errorf("ListVersions = %v, want %v", versionsOf(got), want)
 	}
 }

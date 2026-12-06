@@ -1,6 +1,15 @@
-# Mendix versions to bundle into the extractor image, one per line.
-# Each becomes a trimmed /opt/mx/<version>/mx via fetch-mx.sh
-# add-trimmed-version, run per line by the Dockerfile's mx-fetch stage.
+# The SEED LIST: Mendix versions the extractor installs onto its /opt/mx
+# volume at startup when that volume holds no version, one per line. Each
+# becomes a trimmed /opt/mx/<version>/ via fetch-mx.sh add-trimmed-version, run
+# by an admin install job (GET /admin/jobs shows them).
+#
+# Correction, logged 2026-12-06 (stage 9 Phase 5): this file used to be the
+# build input of the Dockerfile's mx-fetch stage, which baked each version into
+# the image. That stage is now only the optional `bundled` target (an offline
+# image). Editing this file no longer changes a running extractor with
+# versions already on its volume: install or remove a version there with
+# POST /admin/versions and DELETE /admin/versions/{v}. GET /admin/versions
+# flags the versions listed here as "seed".
 #
 # Blank lines and #-comments are ignored. Keep this in sync with the
 # /opt/mx/ version-matrix example in MERA-implementation-manual.md §1.3 —

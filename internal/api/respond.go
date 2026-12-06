@@ -37,7 +37,16 @@ func respondError(w http.ResponseWriter, r *http.Request, status int, err error)
 
 // publicErrorMessage is rule 2 above on its own, shared with a failed job's
 // poll body (jobs.go), which must say exactly what the synchronous call said.
+//
+// 503 and 507 are exempt (stage 9 Phase 5): every one is written by this
+// service about its own state ("not enough free space on mx …", "this mx
+// version was removed …; retry", "admin job queue is full"), carries no
+// subprocess output, and is useless masked: the caller needs to know whether
+// to free disk or just retry.
 func publicErrorMessage(status int, err error) string {
+	if status == http.StatusServiceUnavailable || status == http.StatusInsufficientStorage {
+		return err.Error()
+	}
 	if status >= http.StatusInternalServerError {
 		return "internal error"
 	}

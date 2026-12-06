@@ -64,7 +64,7 @@ func TestAdmin_EveryRouteNeedsTheAdminKey(t *testing.T) {
 	captureLog(t)
 	srv, logDir := adminServer(t)
 	writeLog(t, logDir, "extractor-2026-12-06.log", "a line\n")
-	job, _ := srv.adminJobs.add("mx-install", "11.16.0", time.Now())
+	job, _ := srv.adminJobs.addUnlessActive("mx-install", "11.16.0", time.Now(), nil)
 
 	for _, path := range []string{
 		"/admin/status",
@@ -395,10 +395,10 @@ func TestAdmin_JobStore(t *testing.T) {
 	captureLog(t)
 	srv, _ := adminServer(t)
 	now := time.Now()
-	running, _ := srv.adminJobs.add("mx-install", "11.16.0", now)
+	running, _ := srv.adminJobs.addUnlessActive("mx-install", "11.16.0", now, nil)
 	running.State = "running"
 	for i := range adminJobsKept + 10 {
-		j, _ := srv.adminJobs.add("mx-remove", fmt.Sprintf("11.%d.0", i), now)
+		j, _ := srv.adminJobs.addUnlessActive("mx-remove", fmt.Sprintf("11.%d.0", i), now, nil)
 		j.State = "succeeded"
 	}
 

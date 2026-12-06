@@ -7,6 +7,7 @@ import (
 	"log"
 	"net/http"
 	"os"
+	"path/filepath"
 	"runtime/debug"
 	"strconv"
 	"time"
@@ -19,6 +20,7 @@ import (
 	"mera-extractor/internal/logrotate"
 	"mera-extractor/internal/mx"
 	"mera-extractor/internal/mxcli"
+	"mera-extractor/internal/versions"
 	"mera-extractor/internal/workspace"
 )
 
@@ -192,7 +194,42 @@ func main() {
 		}
 	}
 
+	// Versions on volumes (MERA-stage9.md Phase 5). mx toolsets under
+	// mxRoot, mxcli builds under MERA_MXCLI_ROOT with a "current" symlink that
+	// every mxcli call goes through. Both are installed at runtime by admin
+	// jobs; the sweep first removes what a job killed mid-way left behind.
+	mxcliRoot := envOr("MERA_MXCLI_ROOT", "/opt/mxcli")
+	mxcli.SetBinary(envOr("MERA_MXCLI_BIN", filepath.Join(mxcliRoot, versions.Current, "mxcli")))
+	srv.MxStore = &versions.MxStore{
+		Root:        mxRoot,
+		FetchScript: envOr("MERA_FETCH_MX", "/usr/local/lib/mera/fetch-mx.sh"),
+		Scratch:     envOr("MX_FETCH_SCRATCH", filepath.Join(workRoot, ".mx-fetch-scratch")),
+	}
+	if v := os.Getenv("MERA_MX_INSTALL_TIMEOUT"); v != "" {
+		if d, err := time.ParseDuration(v); err == nil && d > 0 {
+			srv.MxStore.Timeout = d
+		} else {
+			log.Printf("MERA_MX_INSTALL_TIMEOUT=%q invalid, keeping default %s", v, versions.DefaultInstallTimeout)
+		}
+	}
+	srv.Mxcli = &versions.MxcliStore{Root: mxcliRoot}
+	seedFile := envOr("MERA_MX_SEED_FILE", "/usr/local/lib/mera/mx-versions.txt")
+	if b, err := os.ReadFile(seedFile); err != nil {
+		log.Printf("seed list %s: %v (no mx versions will be seeded)", seedFile, err)
+	} else {
+		srv.SeedVersions = api.ReadSeedList(string(b))
+	}
+	versions.Sweep(mxRoot, mxcliRoot, srv.MxStore.Scratch, func(l string) { log.Print(l) })
+	srv.Seed(os.Getenv("MXCLI_VERSION"))
+
 	addr := ":" + port
 	log.Printf("extractor listening on %s (workRoot=%s)", addr, wsm.Dir())
 	log.Fatal(http.ListenAndServe(addr, srv.Routes()))
+}
+
+func envOr(name, def string) string {
+	if v := os.Getenv(name); v != "" {
+		return v
+	}
+	return def
 }

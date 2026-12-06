@@ -3,9 +3,11 @@ package api
 
 import (
 	"net/http"
+	"sync"
 	"time"
 
 	"mera-extractor/internal/auth"
+	"mera-extractor/internal/versions"
 	"mera-extractor/internal/workspace"
 )
 
@@ -46,8 +48,21 @@ type Server struct {
 	StartedAt    time.Time // for uptime
 	MinFreeBytes int64     // MERA_MIN_FREE_BYTES; 0 means DefaultMinFreeBytes
 
-	adminJobs adminJobStore
-	mxUsage   usageCache
+	adminJobs  adminJobStore
+	adminOnce  sync.Once
+	adminQueue chan queuedAdmin
+	mxUsage    usageCache
+
+	// Version management (adminversions.go, stage 9 Phase 5). Nil MxStore or
+	// Mxcli: those endpoints answer 404 and nothing is seeded.
+	MxStore *versions.MxStore
+	Mxcli   *versions.MxcliStore
+	// SeedVersions is mx-versions.txt: installed at startup when /opt/mx is
+	// empty, and flagged "seed" in GET /admin/versions.
+	SeedVersions []string
+
+	mxLeases mxLeases
+	mxSizes  sync.Map // version → int64, for versions without a size in .mera.json
 
 	// inflight collapses identical concurrent /extract requests; see
 	// inflight.go. Unexported and zero-value ready, so construction sites
@@ -75,5 +90,14 @@ func (s *Server) Routes() http.Handler {
 	mux.Handle("GET /admin/logs", s.requireScope(auth.ScopeAdmin, s.handleAdminLogs))
 	mux.Handle("GET /admin/logs/files", s.requireScope(auth.ScopeAdmin, s.handleAdminLogFiles))
 	mux.Handle("GET /admin/logs/files/{name}", s.requireScope(auth.ScopeAdmin, s.handleAdminLogFile))
+
+	mux.Handle("GET /admin/versions", s.requireScope(auth.ScopeAdmin, s.handleListVersions))
+	mux.Handle("POST /admin/versions", s.requireScope(auth.ScopeAdmin, s.handleInstallVersion))
+	mux.Handle("DELETE /admin/versions/{v}", s.requireScope(auth.ScopeAdmin, s.handleRemoveVersion))
+	mux.Handle("POST /admin/versions/{v}/validation", s.requireScope(auth.ScopeAdmin, s.handleSetValidation))
+	mux.Handle("GET /admin/mxcli", s.requireScope(auth.ScopeAdmin, s.handleListMxcli))
+	mux.Handle("POST /admin/mxcli", s.requireScope(auth.ScopeAdmin, s.handleInstallMxcli))
+	mux.Handle("POST /admin/mxcli/activate", s.requireScope(auth.ScopeAdmin, s.handleActivateMxcli))
+	mux.Handle("DELETE /admin/mxcli/{version}", s.requireScope(auth.ScopeAdmin, s.handleRemoveMxcli))
 	return withAccessLog(mux)
 }

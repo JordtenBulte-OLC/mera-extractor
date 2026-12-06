@@ -2,20 +2,28 @@
 package api
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
+	"fmt"
+	"log"
 	"net/http"
 	"sync"
 	"time"
+
+	"mera-extractor/internal/versions"
 )
 
 // Admin jobs: installs, removals and mxcli changes (MERA-stage9.md Phase 5).
-// Not extractions; those are jobs.go. Phase 4 builds the store and its two
-// read endpoints; Phase 5 adds the jobs that fill it.
+// Not extractions; those are jobs.go.
 //
 // In memory, the last adminJobsKept only. A restart during a job loses it;
-// Phase 5's startup sweep removes whatever such a job left on disk.
+// the startup sweep (versions.Sweep) removes whatever such a job left on disk.
+//
+// One worker runs them one at a time, in the order they were queued.
+// ▶ Why: two parallel installs need 3+ GB of scratch and saturate the line a
+// running extraction is also using.
 
 const (
 	adminJobsKept    = 50
@@ -39,10 +47,16 @@ type adminJobStore struct {
 	jobs []*adminJob // oldest first
 }
 
-// add records a new queued job and drops the oldest finished ones past
-// adminJobsKept. A queued or running job is never dropped: losing track of
-// work in progress is worse than a list one entry longer than usual.
-func (st *adminJobStore) add(kind, target string, now time.Time) (*adminJob, error) {
+var errJobConflict = errors.New("a job for this target is already queued or running")
+
+// addUnlessActive records a new queued job and drops the oldest finished ones
+// past adminJobsKept. A queued or running job is never dropped: losing track
+// of work in progress is worse than a list one entry longer than usual.
+//
+// It is refused with errJobConflict when a queued or running job has one of
+// conflictKinds and the same target. The check and
+// the add are one step, so two identical POSTs cannot both get through.
+func (st *adminJobStore) addUnlessActive(kind, target string, now time.Time, conflictKinds []string) (*adminJob, error) {
 	var b [8]byte
 	if _, err := rand.Read(b[:]); err != nil {
 		return nil, err
@@ -52,6 +66,15 @@ func (st *adminJobStore) add(kind, target string, now time.Time) (*adminJob, err
 
 	st.mu.Lock()
 	defer st.mu.Unlock()
+	for _, o := range st.jobs {
+		if o.Target == target && (o.State == "queued" || o.State == "running") {
+			for _, k := range conflictKinds {
+				if o.Kind == k {
+					return nil, errJobConflict
+				}
+			}
+		}
+	}
 	st.jobs = append(st.jobs, j)
 	for over := len(st.jobs) - adminJobsKept; over > 0; over-- {
 		i := st.oldestFinishedLocked()
@@ -104,6 +127,97 @@ func (st *adminJobStore) running() int {
 		}
 	}
 	return n
+}
+
+// update changes a job under the store's lock.
+func (st *adminJobStore) update(j *adminJob, fn func(*adminJob)) {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	fn(j)
+}
+
+func (st *adminJobStore) appendLog(j *adminJob, line string) {
+	st.update(j, func(j *adminJob) {
+		j.LogTail = append(j.LogTail, line)
+		if over := len(j.LogTail) - adminJobLogLines; over > 0 {
+			j.LogTail = append(j.LogTail[:0:0], j.LogTail[over:]...)
+		}
+	})
+}
+
+// adminWork is what a job does. Lines passed to logf go to the job's log tail
+// and to the main log.
+type adminWork func(ctx context.Context, logf versions.Logf) error
+
+type queuedAdmin struct {
+	job  *adminJob
+	work adminWork
+}
+
+const adminQueueSize = 64
+
+// enqueueAdmin records a job and hands it to the single worker, starting the
+// worker on first use. conflictKinds: see addUnlessActive.
+func (s *Server) enqueueAdmin(kind, target string, conflictKinds []string, work adminWork) (*adminJob, error) {
+	s.adminOnce.Do(func() {
+		s.adminQueue = make(chan queuedAdmin, adminQueueSize)
+		go s.adminWorker()
+	})
+	j, err := s.adminJobs.addUnlessActive(kind, target, s.now(), conflictKinds)
+	if err != nil {
+		return nil, err
+	}
+	select {
+	case s.adminQueue <- queuedAdmin{j, work}:
+	default:
+		s.adminJobs.update(j, func(j *adminJob) {
+			now := s.now()
+			j.State, j.Error, j.FinishedAt = "failed", "admin job queue is full", &now
+		})
+		return nil, fmt.Errorf("admin job queue is full (%d)", adminQueueSize)
+	}
+	log.Printf("admin job=%s %s %s queued", j.ID, kind, target)
+	return j, nil
+}
+
+func (s *Server) adminWorker() {
+	for q := range s.adminQueue {
+		s.runAdmin(q)
+	}
+}
+
+func (s *Server) runAdmin(q queuedAdmin) {
+	j := q.job
+	start := s.now()
+	s.adminJobs.update(j, func(j *adminJob) { j.State, j.StartedAt = "running", &start })
+	log.Printf("admin job=%s %s %s started", j.ID, j.Kind, j.Target)
+	logf := func(line string) {
+		s.adminJobs.appendLog(j, line)
+		log.Printf("admin job=%s | %s", j.ID, line)
+	}
+	err := func() (err error) {
+		defer func() {
+			if p := recover(); p != nil {
+				err = fmt.Errorf("panic: %v", p)
+			}
+		}()
+		return q.work(context.Background(), logf)
+	}()
+	end := s.now()
+	state := "succeeded"
+	if err != nil {
+		state = "failed"
+	}
+	s.adminJobs.update(j, func(j *adminJob) {
+		j.State, j.FinishedAt = state, &end
+		if err != nil {
+			j.Error = err.Error()
+		}
+	})
+	log.Printf("admin job=%s %s %s %s dur=%s", j.ID, j.Kind, j.Target, state, end.Sub(start).Round(time.Millisecond))
+	if err != nil {
+		log.Printf("admin job=%s error: %v", j.ID, err)
+	}
 }
 
 // copyLocked is a snapshot safe to encode after the lock is released.

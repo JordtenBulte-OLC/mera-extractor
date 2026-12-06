@@ -28,6 +28,10 @@ func Version(ctx context.Context) (string, error) {
 	return parseVersion(out)
 }
 
+// ParseVersion is Version's parser, for a caller that ran some other mxcli
+// binary itself (the installer checks a download before it is in place).
+func ParseVersion(out string) (string, error) { return parseVersion(stripBanner(out)) }
+
 var versionTag = regexp.MustCompile(`\bv\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?`)
 
 func parseVersion(out string) (string, error) {

@@ -48,7 +48,7 @@ func ListVersions(mxRoot string) ([]Binary, error) {
 
 	var found []Binary
 	for _, e := range entries {
-		if !e.IsDir() || !isVersionLike(e.Name()) {
+		if !e.IsDir() || !IsVersionLike(e.Name()) {
 			continue
 		}
 		path := filepath.Join(mxRoot, e.Name(), "modeler", "mx")
@@ -71,7 +71,26 @@ func ListVersions(mxRoot string) ([]Binary, error) {
 // Atoi errors, so every non-numeric name silently becomes 0.0.0. That is
 // fine for ordering two known versions and wrong for deciding whether a
 // directory is a version at all.
-func isVersionLike(name string) bool {
+// IsVersionLike: digits "." digits, then optionally more of [0-9A-Za-z.-].
+// Only major and minor must be numeric; the rest rides along for
+// parseVersion (an addition like "beta-1").
+//
+// Exported for POST /admin/versions (stage 9 Phase 5), which takes a version
+// from a request body and uses it as a directory name under /opt/mx.
+//
+// Correction, logged 2026-12-06: this used to check only the first two
+// segments, so "11.13.0/../../etc" passed. Harmless while its only input was
+// a directory entry name, which cannot contain "/"; a path traversal once the
+// same check guards a name from a request. Now every character is checked.
+func IsVersionLike(name string) bool {
+	if len(name) > 64 {
+		return false
+	}
+	for _, r := range name {
+		if !(r >= '0' && r <= '9' || r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r == '.' || r == '-') {
+			return false
+		}
+	}
 	parts := strings.SplitN(name, ".", 4)
 	if len(parts) < 2 {
 		return false

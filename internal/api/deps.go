@@ -39,6 +39,9 @@ type Deps struct {
 	MxcliVersion       func(ctx context.Context) (string, error)
 	MxcliStorageFormat func(ctx context.Context, mprPath string) (string, error)
 	NavigationProfiles func(ctx context.Context, mprPath string) ([]string, error)
+
+	// DiskSpace is statfs: free (for an unprivileged user) and total bytes.
+	DiskSpace func(path string) (free, total uint64, err error)
 }
 
 // withDefaults returns a copy with every unset field pointing at the real
@@ -46,6 +49,9 @@ type Deps struct {
 // and doing it per request rather than in NewServer means a Server built as a
 // struct literal — which tests do — behaves identically to one from NewServer.
 func (d Deps) withDefaults() Deps {
+	if d.DiskSpace == nil {
+		d.DiskSpace = diskSpace
+	}
 	if d.CloneBoth == nil {
 		d.CloneBoth = gitops.CloneBoth
 	}
