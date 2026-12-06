@@ -660,9 +660,19 @@ Not for now. Recorded so the earlier phases do not paint us into a corner.
 | DELETE | `/admin/versions/{v}` | Admin | 202 `{jobId}` | 404, 409 |
 | POST | `/admin/versions/{v}/validation` | Admin | 200 | 400, 404 |
 | GET | `/admin/mxcli` | Admin | 200 | |
-| POST | `/admin/mxcli` | Admin | 202 `{jobId}` | 400, 409, 507 |
+| POST | `/admin/mxcli` | Admin | 202 `{jobId}` | 400, 409 |
 | POST | `/admin/mxcli/activate` | Admin | 200 | 404, 409 |
-| DELETE | `/admin/mxcli/{version}` | Admin | 202 `{jobId}` | 404, 409 |
+| DELETE | `/admin/mxcli/{version}` | Admin | 200 `{active,installed}` | 400, 404, 409 |
+
+*Correction, logged 2026-12-07:* two mxcli rows differed from what Phase 5
+built, and the build stands. `POST /admin/mxcli` has no `507`: the free-space
+check guards mx installs (~1.6 GB of scratch), and an mxcli build is one
+~120 MB file. `DELETE /admin/mxcli/{version}` answers `200` with the same body
+as `GET /admin/mxcli`, not `202` with a job: it removes one directory, and a
+job would only add a poll. Also: `POST /admin/mxcli/activate` returns that
+same body; `503` (queue full, or a version removed mid-request) and `507` carry
+a readable message, not "internal error" (design notes §11). Real responses:
+`testdata/contract/admin-mxcli*.json`.
 
 All errors use the existing JSON error shape from `respond.go`. Capture one
 real response per endpoint into `testdata/contract/` once it exists — the
