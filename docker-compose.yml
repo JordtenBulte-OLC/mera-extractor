@@ -69,11 +69,13 @@ services:
       # standalone /clone endpoint until that was removed in stage 9.)
       # MERA_WORKSPACE_TTL: "30m"
 
-      # Deadline for /extract's clone step (fetch + both model checkouts +
-      # text-diff prefetch). Default 3m. Since stage 9 Phase 3 the caller no
-      # longer holds a connection open for it: POST /extract answers 202 and
-      # the caller polls GET /extract/{jobId}.
-      # MERA_CLONE_TIMEOUT: "3m"
+      # Deadline for /extract's clone step (fetch, version check, both model
+      # checkouts, text-diff prefetch). Default 20m (was 3m until 2026-12-16,
+      # when a large app needed more). Nobody waits on it: POST /extract
+      # answers 202 and the caller polls GET /extract/{jobId}. It is only a
+      # backstop against a stuck Team Server holding a MERA_MAX_JOBS slot.
+      # Keep it below MERA_WORKSPACE_TTL; the extractor warns at startup if not.
+      # MERA_CLONE_TIMEOUT: "20m"
 
       # Async /extract (stage 9 Phase 3). A run is cancelled when no poll has
       # arrived for MERA_JOB_ABANDON_AFTER; a finished job stays readable for

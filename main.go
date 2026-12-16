@@ -147,6 +147,14 @@ func main() {
 		// Without a writable workspace dir the service cannot clone anything.
 		log.Fatalf("workspace init under %s: %v", workRoot, err)
 	}
+	// A clone dir is only heartbeated once the clone returns, so a clone
+	// deadline at or past the janitor's TTL lets the janitor reclaim a dir
+	// that is still being checked out. Warn, don't refuse: both are tunable.
+	if ttl := wsm.TTL(); gitops.CloneBothTimeout() >= ttl {
+		log.Printf("WARNING: MERA_CLONE_TIMEOUT (%s) is not below MERA_WORKSPACE_TTL (%s); "+
+			"a slow clone could be reclaimed by the workspace janitor mid-checkout",
+			gitops.CloneBothTimeout(), ttl)
+	}
 	// context.Background() is deliberate: the janitor's lifetime is the
 	// process's. main ends with log.Fatal(ListenAndServe), so there is no
 	// graceful-shutdown path to thread a cancel through, and a reap killed

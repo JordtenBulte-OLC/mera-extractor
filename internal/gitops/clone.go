@@ -48,7 +48,8 @@ func newGitCmd(ctx context.Context, dir string, env []string, args ...string) *e
 	return cmd
 }
 
-func runGit(ctx context.Context, dir, helperPath string, args ...string) error {
+// gitEnv is the environment for a git command that may hit the network.
+func gitEnv(helperPath string) []string {
 	env := append(os.Environ(),
 		"GIT_TERMINAL_PROMPT=0", // never hang on an interactive credential prompt
 	)
@@ -62,7 +63,27 @@ func runGit(ctx context.Context, dir, helperPath string, args ...string) error {
 			"GIT_CONFIG_VALUE_0=store --file="+helperPath,
 		)
 	}
-	out, err := newGitCmd(ctx, dir, env, args...).CombinedOutput()
+	return env
+}
+
+// runGitToFile runs git with stdout going to out: for blob payloads, which
+// can be large and are binary. Errors carry stderr only.
+func runGitToFile(ctx context.Context, dir, helperPath string, out *os.File, args ...string) error {
+	cmd := newGitCmd(ctx, dir, gitEnv(helperPath), args...)
+	var stderr strings.Builder
+	cmd.Stdout, cmd.Stderr = out, &stderr
+	if err := cmd.Run(); err != nil {
+		cause := err
+		if ctx.Err() != nil {
+			cause = ctx.Err()
+		}
+		return fmt.Errorf("git %v: %w: %s", args, cause, stderr.String())
+	}
+	return nil
+}
+
+func runGit(ctx context.Context, dir, helperPath string, args ...string) error {
+	out, err := newGitCmd(ctx, dir, gitEnv(helperPath), args...).CombinedOutput()
 	if err != nil {
 		// Name the cause. A killed git's output is often just progress lines
 		// ("Updating files: 72%..."), which on their own read like success; a

@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -62,6 +63,12 @@ type extractJob struct {
 	fl        *extractFlight
 	created   time.Time
 	lastPoll  time.Time // guarded by extractJobs.mu
+
+	// runningPolls counts polls answered "running". Running polls are not
+	// logged (markRoutine), so without this the log cannot say whether a
+	// caller polled during the run at all. The first one is logged, and the
+	// total rides on the finished poll's line.
+	runningPolls atomic.Int64
 }
 
 func (s *Server) abandonAfter() time.Duration {
@@ -124,13 +131,47 @@ type extractAccepted struct {
 }
 
 type jobStatus struct {
-	JobID     string            `json:"jobId"`
-	State     string            `json:"state"` // running | succeeded | failed
-	Stage     string            `json:"stage,omitempty"`
-	ElapsedMs *int64            `json:"elapsedMs,omitempty"`
-	Result    json.RawMessage   `json:"result,omitempty"`
-	Status    int               `json:"status,omitempty"`
-	Error     map[string]string `json:"error,omitempty"`
+	JobID     string `json:"jobId"`
+	State     string `json:"state"` // running | succeeded | failed
+	Stage     string `json:"stage,omitempty"`
+	ElapsedMs *int64 `json:"elapsedMs,omitempty"`
+
+	// Progress detail, added 2026-12-16 for the Mendix progress page. All
+	// additive: stage and elapsedMs keep their meaning. stageElapsedMs, step
+	// and stepElapsedMs describe what is running now (running polls only;
+	// step only while the stage has steps, today only clone). stages is the
+	// whole timeline so far, on every state: on a failed job the last entry
+	// is the stage it failed in, and its last step the step.
+	StageElapsedMs *int64          `json:"stageElapsedMs,omitempty"`
+	Step           string          `json:"step,omitempty"`
+	StepElapsedMs  *int64          `json:"stepElapsedMs,omitempty"`
+	Stages         []stageProgress `json:"stages,omitempty"`
+
+	Result json.RawMessage `json:"result,omitempty"`
+	Status int             `json:"status,omitempty"`
+	Error  *errorBody      `json:"error,omitempty"`
+}
+
+// runningStatus fills a running poll's answer from the run's stage timeline.
+// Stage and step durations are the RUN's: a job that joined a run already in
+// progress sees the run's elapsed stage times, while its own elapsedMs counts
+// from its own POST.
+func runningStatus(id string, elapsed int64, stages []stageProgress) jobStatus {
+	st := jobStatus{JobID: id, State: "running", Stage: "starting", ElapsedMs: &elapsed, Stages: stages}
+	// Every stage done but the run not yet marked finished: a short window
+	// while the result is assembled. Seen for real 2026-12-16, when it read
+	// "starting" at the very end of a run.
+	if n := len(stages); n > 0 && stages[n-1].Done {
+		st.Stage = "finishing"
+	}
+	if n := len(stages); n > 0 && !stages[n-1].Done {
+		cur := stages[n-1]
+		st.Stage, st.StageElapsedMs = cur.Name, &cur.ElapsedMs
+		if m := len(cur.Steps); m > 0 && !cur.Steps[m-1].Done {
+			st.Step, st.StepElapsedMs = cur.Steps[m-1].Name, &cur.Steps[m-1].ElapsedMs
+		}
+	}
+	return st
 }
 
 // handleExtract validates the request, starts (or joins) a run and answers
@@ -237,24 +278,33 @@ func (s *Server) handleExtractPoll(w http.ResponseWriter, r *http.Request) {
 	select {
 	case <-job.fl.done:
 	default:
-		elapsed := now.Sub(job.created).Milliseconds()
-		stage := job.fl.stages.Current()
-		if stage == "" {
-			stage = "starting"
+		st := runningStatus(id, now.Sub(job.created).Milliseconds(), job.fl.stages.snapshot())
+		annotate(r, "state", "running", "stage", st.Stage)
+		if st.Step != "" {
+			annotate(r, "step", st.Step)
 		}
-		annotate(r, "state", "running", "stage", stage)
-		markRoutine(r) // a running poll is the bulk of the traffic; see accesslog.go
-		writeJSON(w, http.StatusOK, jobStatus{JobID: id, State: "running", Stage: stage, ElapsedMs: &elapsed})
+		// The first running poll of a job is logged, the rest are not: one
+		// line proves the caller is polling, hundreds would bury the log.
+		if n := job.runningPolls.Add(1); n == 1 {
+			annotate(r, "firstRunningPoll", true)
+		} else {
+			markRoutine(r) // a running poll is the bulk of the traffic; see accesslog.go
+		}
+		writeJSON(w, http.StatusOK, st)
 		return
 	}
 
+	annotate(r, "runningPolls", job.runningPolls.Load())
 	out := job.fl.out
 	if out.err != nil {
 		annotate(r, "state", "failed", "jobStatus", out.status)
+		var f *extractFailure
+		if errors.As(out.err, &f) {
+			annotate(r, "code", f.Code)
+		}
 		writeJSON(w, http.StatusOK, jobStatus{
-			JobID: id, State: "failed", Status: out.status,
-			Error: map[string]string{"error": publicErrorMessage(out.status,
-				fmt.Errorf("requestId=%s: %w", job.requestID, out.err))},
+			JobID: id, State: "failed", Status: out.status, Stages: job.fl.stages.snapshot(),
+			Error: newErrorBody(out.status, out.err, job.requestID),
 		})
 		return
 	}
@@ -273,7 +323,7 @@ func (s *Server) handleExtractPoll(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	annotate(r, "state", "succeeded", "resultBytes", len(raw))
-	writeJSON(w, http.StatusOK, jobStatus{JobID: id, State: "succeeded", Result: raw})
+	writeJSON(w, http.StatusOK, jobStatus{JobID: id, State: "succeeded", Stages: job.fl.stages.snapshot(), Result: raw})
 }
 
 // expiredLocked: a finished job past MERA_JOB_TTL, or a running one that has

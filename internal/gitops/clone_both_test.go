@@ -124,6 +124,24 @@ func TestCloneBoth_MaterialisesBothCommits(t *testing.T) {
 	}
 }
 
+// OnStep is what turns "clone:3m0s" into a per-phase breakdown in the log;
+// the phases must fire once each, in the order they run.
+func TestCloneBoth_OnStepPhasesInOrder(t *testing.T) {
+	repoURL, baseSha, headSha := newFixtureRepo(t)
+	var phases []string
+	res, err := CloneBoth(context.Background(), t.TempDir(), CloneBothRequest{
+		RepoURL: repoURL, BaseSha: baseSha, HeadSha: headSha,
+		OnStep: func(step string) { phases = append(phases, step) },
+	})
+	if err != nil {
+		t.Fatalf("CloneBoth: %v", err)
+	}
+	t.Cleanup(func() { Cleanup(res.WorkDir) })
+	if got, want := strings.Join(phases, ","), "fetch,base,head,prefetch"; got != want {
+		t.Errorf("OnStep phases = %q, want %q", got, want)
+	}
+}
+
 func TestCloneBoth_SameShaBothSides(t *testing.T) {
 	repoURL, _, headSha := newFixtureRepo(t)
 	workRoot := t.TempDir()

@@ -45,7 +45,7 @@ var goldenScenarios = map[string]func(h *harness) string{
 	},
 	"unsupported-version": func(h *harness) string {
 		h.srv.Deps.Diff = func(context.Context, mx.Binary, string, string, string) (mx.DiffResult, error) {
-			return mx.DiffResult{}, &mx.ErrUnsupportedMendixVersion{Stderr: "Mendix version 9.24 is not supported"}
+			return mx.DiffResult{}, &mx.ErrUnsupportedMendixVersion{Output: "Mendix version 9.24 is not supported"}
 		}
 		return `{"requestId":"req-422","repoUrl":"https://git.example/x.git","baseSha":"aaaaaaa","headSha":"bbbbbbb"}`
 	},

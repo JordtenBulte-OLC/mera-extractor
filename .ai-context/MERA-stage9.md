@@ -219,6 +219,65 @@ as a dated correction, with this reason.
   ```
 - `GET /extract/{jobId}` — scope Extract.
   - running → `200 {"jobId", "state":"running", "stage":"clone|mx-diff|describe|…", "elapsedMs"}`
+
+    **Correction, logged 2026-12-16.** The stage names above were never what
+    the code emitted. The real values are `starting`, `clone`, `prepare`,
+    `diff`, `resolve`, `describe`, `textdiffs`, `version` and, on the
+    `units`/`modules` escape hatch, `enumerate`, and finally `finishing` for the moment between the last stage and `succeeded`/`failed`. There is no `mx-diff`.
+    **Added the same day, additive only** (for the Mendix progress page):
+    - running polls also carry `stageElapsedMs`, and while the stage has
+      steps, `step` and `stepElapsedMs`. Today only `clone` has steps:
+      `fetch` (commits and trees), `base` and `head` (downloading each
+      side's model, usually the slow part on a large app), `prefetch` (the
+      changed text files).
+    - every poll (running, succeeded, failed) carries `stages`, the timeline
+      so far: `[{"name","elapsedMs","done","steps":[{"name","elapsedMs","done"}]}]`.
+      On a failed job the last stage, and its last step, is where it failed.
+    - stage and step times belong to the run. A job that joined a run
+      already going sees the run's times, while its own `elapsedMs` counts
+      from its own POST.
+
+    **Error codes, added 2026-12-16.** A failed job's `error` object can
+    carry a stable `code`. MERA matches on the code, never on the text:
+    ```json
+    {"jobId":"…","state":"failed","status":422,"stages":[…],
+     "error":{"code":"unsupportedMendixVersion",
+              "message":"the head commit is Mendix 11.11.0, which is not installed on this extractor; …",
+              "error":"<same as message>",
+              "requiredVersion":"11.11.0","installedVersions":["11.13.0"]}}
+    ```
+    | `code` | `status` | Meaning | Extra fields |
+    |---|---|---|---|
+    | `unsupportedMendixVersion` | 422 | No mx binary for the head commit's Mendix version (exact match only, manual §1.3: never a nearby version). The same outcome whether it is found right after the fetch (the `version` clone step) or later, and also when the version was removed while the run was starting. | `requiredVersion`, `installedVersions` (always present, `[]` when none) |
+    | `cloneTimeout` | 502 | The clone did not finish within `MERA_CLONE_TIMEOUT`. `stages` shows which clone step ran out. | none |
+
+    Without a code, `error` is the old `{"error": "…"}` and nothing else, 5xx
+    text still masked as `"internal error"`. `error.error` stays for callers
+    that read it, equal to `message` when there is a code.
+
+    **Checked before the slow work.** After the fetch, the extractor
+    downloads only head's root `.mpr` and runs `mx show-version` on it (the
+    `version` clone step). It refuses a missing version before either model
+    checkout. Confirmed for real: `mx show-version` reads a lone `.mpr`
+    without `mprcontents/`, identically on mx 11.13.0 and 10.24.26. The check
+    is best effort: if it cannot read the version, it is skipped and the old
+    check after `prepare` decides, with the same answer.
+
+    **Pre-flight from MERA.** `GET /health` **with the service key** lists
+    `mxVersions`, the version directories actually on disk (`mx.ListVersions`,
+    the same list the version check matches against, so the two cannot
+    disagree). The strings are exactly what `requiredVersion` would contain
+    for that version, e.g. `"11.13.0"` or `"10.24.26.123458"`. They are not
+    always four-part build numbers: compare exact strings, nothing else.
+    Without a key, `/health` answers `{"status"}` only.
+
+    **Correction, logged 2026-12-16.** A head version removed through
+    `DELETE /admin/versions` between the start of a run and its lease used to
+    answer `503 "this mx version was removed while the request was starting;
+    retry"`. A retry cannot bring a removed version back, and a 503 reads as
+    "extractor busy", so it is now the `unsupportedMendixVersion` 422 above.
+    The bootstrap binary's own lease still answers 503: a retry then picks
+    another installed version.
   - done → `200 {"jobId", "state":"succeeded", "result": <exactly today's /extract response body>}`
   - failed → `200 {"jobId", "state":"failed", "status": <the HTTP status today's sync call would have used>, "error": {…same error shape…}}`
   - unknown or expired → `404`.

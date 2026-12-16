@@ -4,6 +4,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -249,7 +250,7 @@ func TestJobs_FailedJobIsA200PollCarryingTheOldStatus(t *testing.T) {
 	if w.Code != http.StatusOK || st.State != "failed" || st.Status != http.StatusBadGateway {
 		t.Fatalf("poll = %d %s", w.Code, w.Body)
 	}
-	if st.Error["error"] == "" || len(st.Error) != 1 {
+	if st.Error == nil || st.Error.Error == "" || st.Error.Code != "" {
 		t.Errorf("error = %v, want the {error} shape", st.Error)
 	}
 }
@@ -431,10 +432,10 @@ func TestJobs_PanicIsAFailedJob(t *testing.T) {
 	_, id := h.start(reqA)
 	h.await(id)
 	_, st := h.poll(id)
-	if st.State != "failed" || st.Status != http.StatusInternalServerError || st.Error["error"] != "internal error" {
+	if st.State != "failed" || st.Status != http.StatusInternalServerError || st.Error == nil || st.Error.Error != "internal error" {
 		t.Errorf("poll after panic = %+v", st)
 	}
-	if strings.Contains(st.Error["error"], "boom") {
+	if strings.Contains(st.Error.Error, "boom") {
 		t.Error("panic text reached the client")
 	}
 
@@ -462,7 +463,8 @@ func TestJobs_IDIsNeverLoggedInFull(t *testing.T) {
 	}
 }
 
-// A poll that only says "running" is not logged; the one that sees the end is.
+// A poll that only says "running" is not logged, except a job's first one
+// (since 2026-12-16, as proof the caller polls); the one that sees the end is.
 func TestJobs_RunningPollsAreQuiet(t *testing.T) {
 	buf := captureLog(t)
 	h := newHarness(t)
@@ -470,6 +472,7 @@ func TestJobs_RunningPollsAreQuiet(t *testing.T) {
 	_, id := h.start(reqA)
 	h.waitForCalls(calls, 1)
 
+	h.poll(id) // the first running poll: logged
 	before := buf.Len()
 	h.poll(id)
 	h.poll(id)
@@ -522,5 +525,125 @@ func waitLogged(t *testing.T, buf interface{ String() string }, want string) {
 			t.Fatalf("log never contained %q:\n%s", want, buf.String())
 		}
 		time.Sleep(time.Millisecond)
+	}
+}
+
+// steppedClone replaces CloneBoth with one that reports the fetch and base
+// steps, signals reached, then waits for release and finishes with err (or
+// the harness's normal clone when err is nil).
+func (h *harness) steppedClone(err error) (reached, release chan struct{}) {
+	reached, release = make(chan struct{}), make(chan struct{})
+	inner := h.srv.Deps.CloneBoth
+	h.srv.Deps.CloneBoth = func(ctx context.Context, workRoot string, req gitops.CloneBothRequest) (gitops.CloneBothResult, error) {
+		req.OnStep("fetch")
+		req.OnStep("base")
+		close(reached)
+		select {
+		case <-release:
+		case <-ctx.Done():
+			return gitops.CloneBothResult{}, ctx.Err()
+		}
+		if err != nil {
+			return gitops.CloneBothResult{}, err
+		}
+		return inner(ctx, workRoot, req)
+	}
+	return reached, release
+}
+
+// The Mendix progress page shows the running stage, the running step and
+// how long each has taken, plus the timeline so far.
+func TestJobs_RunningPollReportsStepAndTimeline(t *testing.T) {
+	captureLog(t)
+	h := newHarness(t)
+	reached, release := h.steppedClone(nil)
+
+	_, id := h.start(reqA)
+	<-reached
+	pw, st := h.poll(id)
+	if st.State != "running" || st.Stage != "clone" || st.Step != "base" ||
+		st.StageElapsedMs == nil || st.StepElapsedMs == nil || st.ElapsedMs == nil {
+		t.Fatalf("running poll = %s, want stage clone, step base, all three elapsed fields", pw.Body)
+	}
+	if len(st.Stages) != 1 || st.Stages[0].Name != "clone" || st.Stages[0].Done {
+		t.Fatalf("stages = %+v, want one running clone stage", st.Stages)
+	}
+	steps := st.Stages[0].Steps
+	if len(steps) != 2 || steps[0].Name != "fetch" || !steps[0].Done || steps[1].Name != "base" || steps[1].Done {
+		t.Errorf("clone steps = %+v, want fetch done, base running", steps)
+	}
+
+	close(release)
+	h.await(id)
+	pw, st = h.poll(id)
+	if st.State != "succeeded" || st.Step != "" || st.StepElapsedMs != nil || st.StageElapsedMs != nil {
+		t.Fatalf("finished poll = %s, want succeeded with no current stage or step", pw.Body)
+	}
+	if len(st.Stages) < 2 || st.Stages[0].Name != "clone" {
+		t.Fatalf("stages = %+v, want the whole timeline starting with clone", st.Stages)
+	}
+	for _, s := range st.Stages {
+		if !s.Done {
+			t.Errorf("stage %s not done on a succeeded job", s.Name)
+		}
+	}
+	if n := len(st.Stages[0].Steps); n != 2 || !st.Stages[0].Steps[1].Done {
+		t.Errorf("clone steps on the finished job = %+v, want fetch and base, both done", st.Stages[0].Steps)
+	}
+}
+
+// A failed job's timeline ends where it failed: the stage, and its step.
+func TestJobs_FailedPollTimelineEndsWhereItFailed(t *testing.T) {
+	captureLog(t)
+	h := newHarness(t)
+	reached, release := h.steppedClone(errors.New("git [reset --hard --quiet]: context deadline exceeded"))
+
+	_, id := h.start(reqA)
+	<-reached
+	close(release)
+	h.await(id)
+	pw, st := h.poll(id)
+	if st.State != "failed" || st.Status != http.StatusBadGateway {
+		t.Fatalf("poll = %s, want failed 502", pw.Body)
+	}
+	last := st.Stages[len(st.Stages)-1]
+	if last.Name != "clone" || len(last.Steps) == 0 || last.Steps[len(last.Steps)-1].Name != "base" {
+		t.Errorf("stages = %+v, want the timeline to end in clone/base", st.Stages)
+	}
+}
+
+// Between the last stage ending and the run being marked done, a poll says
+// "finishing", not "starting".
+func TestRunningStatus_StartingAndFinishing(t *testing.T) {
+	if st := runningStatus("j", 1, nil); st.Stage != "starting" {
+		t.Errorf("no stages yet: stage = %q, want starting", st.Stage)
+	}
+	done := []stageProgress{{Name: "clone", Done: true}, {Name: "version", Done: true}}
+	if st := runningStatus("j", 1, done); st.Stage != "finishing" || st.StageElapsedMs != nil || st.Step != "" {
+		t.Errorf("all stages done: %+v, want stage finishing and no current stage or step", st)
+	}
+}
+
+// Running polls are quiet, except the first; the finished poll says how many
+// there were, so the log shows whether a caller polled during the run.
+func TestJobs_RunningPollsCountedAndFirstLogged(t *testing.T) {
+	buf := captureLog(t)
+	h := newHarness(t)
+	reached, release := h.steppedClone(nil)
+	_, id := h.start(reqA)
+	<-reached
+	for range 3 {
+		h.poll(id)
+	}
+	close(release)
+	h.await(id)
+	h.poll(id)
+
+	log := buf.String()
+	if n := strings.Count(log, "firstRunningPoll=true"); n != 1 {
+		t.Errorf("firstRunningPoll logged %d times, want 1:\n%s", n, log)
+	}
+	if !regexp.MustCompile(`state=succeeded .*runningPolls=([3-9]|\d\d)|runningPolls=([3-9]|\d\d) .*state=succeeded`).MatchString(log) {
+		t.Errorf("finished poll line lacks runningPolls>=3:\n%s", log)
 	}
 }

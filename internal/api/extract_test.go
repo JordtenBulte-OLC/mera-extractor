@@ -291,9 +291,13 @@ func TestExtract_ShasReachCloneBoth(t *testing.T) {
 	}
 	h.post(`{"repoUrl":"https://git.example/x.git","username":"pat","pat":"s3cret","baseSha":"aaaaaaa","headSha":"bbbbbbb"}`)
 
-	want := gitops.CloneBothRequest{RepoURL: "https://git.example/x.git", Username: "pat", Pat: "s3cret", BaseSha: "aaaaaaa", HeadSha: "bbbbbbb"}
-	if got != want {
-		t.Errorf("CloneBoth request = %+v, want %+v", got, want)
+	if got.OnStep == nil {
+		t.Errorf("CloneBoth request has no OnStep: clone sub-step timings would be lost")
+	}
+	// Field by field: a struct holding a func cannot be compared with ==.
+	if got.RepoURL != "https://git.example/x.git" || got.Username != "pat" || got.Pat != "s3cret" ||
+		got.BaseSha != "aaaaaaa" || got.HeadSha != "bbbbbbb" {
+		t.Errorf("CloneBoth request = %+v, want the request's repo, credentials and SHAs", got)
 	}
 }
 
@@ -347,8 +351,8 @@ func TestExtract_UnparseableSnapshotIs422(t *testing.T) {
 	realStderr := "Expected '$ID' as the first property of a storage object, but got 'Associations'."
 
 	cases := map[string]error{
-		"exit 129":          &mx.ErrDiffFailed{Stderr: realStderr},
-		"undocumented code": &mx.ErrUnexpectedExitCode{ExitCode: 137, Stderr: realStderr},
+		"exit 129":          &mx.ErrDiffFailed{Output: realStderr},
+		"undocumented code": &mx.ErrUnexpectedExitCode{ExitCode: 137, Output: realStderr},
 	}
 	for name, diffErr := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -374,7 +378,7 @@ func TestExtract_UnparseableSnapshotIs422(t *testing.T) {
 func TestExtract_OtherDiffFailureIsNotAMigration(t *testing.T) {
 	h := newHarness(t)
 	h.srv.Deps.Diff = func(ctx context.Context, bin mx.Binary, b, hd, o string) (mx.DiffResult, error) {
-		return mx.DiffResult{}, &mx.ErrDiffFailed{Stderr: "some other catastrophe"}
+		return mx.DiffResult{}, &mx.ErrDiffFailed{Output: "some other catastrophe"}
 	}
 	w := h.postDefault()
 	if w.Code != http.StatusInternalServerError {
@@ -512,7 +516,7 @@ func TestExtract_MxToolsetVersionOnlyWhenItDiffers(t *testing.T) {
 func TestExtract_UnsupportedMendixVersionFromDiffIs422(t *testing.T) {
 	h := newHarness(t)
 	h.srv.Deps.Diff = func(ctx context.Context, bin mx.Binary, b, hd, o string) (mx.DiffResult, error) {
-		return mx.DiffResult{}, &mx.ErrUnsupportedMendixVersion{Stderr: "nope"}
+		return mx.DiffResult{}, &mx.ErrUnsupportedMendixVersion{Output: "nope"}
 	}
 	if w := h.postDefault(); w.Code != http.StatusUnprocessableEntity {
 		t.Errorf("status = %d, want 422", w.Code)
@@ -522,7 +526,7 @@ func TestExtract_UnsupportedMendixVersionFromDiffIs422(t *testing.T) {
 func TestExtract_GenericDiffFailureIs500(t *testing.T) {
 	h := newHarness(t)
 	h.srv.Deps.Diff = func(ctx context.Context, bin mx.Binary, b, hd, o string) (mx.DiffResult, error) {
-		return mx.DiffResult{}, &mx.ErrDiffFailed{Stderr: "boom"}
+		return mx.DiffResult{}, &mx.ErrDiffFailed{Output: "boom"}
 	}
 	if w := h.postDefault(); w.Code != http.StatusInternalServerError {
 		t.Errorf("status = %d, want 500", w.Code)

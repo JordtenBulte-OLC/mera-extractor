@@ -343,13 +343,21 @@ func changeKindCounts(units []changeUnit) string {
 // extraction is not mistaken for an orphan and reaped mid-flight by the
 // janitor. Nil-safe when no workspace manager is wired, which is the case
 // in every handler test.
-func (s *Server) cloneForExtract(ctx context.Context, d Deps, req extractRequest) (gitops.CloneBothResult, func(), error) {
+//
+// The clone's phases (fetch/base/head/prefetch) are recorded as sub-steps of
+// the running "clone" stage, so a clone timeout says which phase ate the time.
+//
+// checkHead, if non-nil, runs on head's lone .mpr before the slow model
+// checkouts (gitops.CloneBothRequest.CheckHead).
+func (s *Server) cloneForExtract(ctx context.Context, d Deps, req extractRequest, stages *stageTimer, checkHead func(context.Context, string) error) (gitops.CloneBothResult, func(), error) {
 	clone, err := d.CloneBoth(ctx, s.WorkRoot, gitops.CloneBothRequest{
-		RepoURL:  req.RepoURL,
-		Username: req.Username,
-		Pat:      req.Pat,
-		BaseSha:  req.BaseSha,
-		HeadSha:  req.HeadSha,
+		RepoURL:   req.RepoURL,
+		Username:  req.Username,
+		Pat:       req.Pat,
+		BaseSha:   req.BaseSha,
+		HeadSha:   req.HeadSha,
+		OnStep:    stages.sub,
+		CheckHead: checkHead,
 	})
 	if err != nil {
 		return clone, nil, err
@@ -366,6 +374,20 @@ func (s *Server) cloneForExtract(ctx context.Context, d Deps, req extractRequest
 	return clone, release, nil
 }
 
+// cloneFailure gives a clone that ran out of MERA_CLONE_TIMEOUT its code;
+// any other clone error passes through unchanged.
+func cloneFailure(err error) error {
+	if errors.Is(err, gitops.ErrCloneTimeout) {
+		return &extractFailure{
+			Code: codeCloneTimeout,
+			Message: "cloning the repository did not finish in time; the app may be too large " +
+				"for the current clone timeout (MERA_CLONE_TIMEOUT) or Team Server is slow",
+			cause: err,
+		}
+	}
+	return err
+}
+
 // extractDiff is the Stage 8 default path: real change detection via mx diff.
 // It returns its outcome rather than writing it: the run outlives the request
 // that started it, and every job sharing the run reads its own copy (jobs.go).
@@ -375,24 +397,13 @@ func (s *Server) extractDiff(ctx context.Context, r *http.Request, d Deps, req e
 		return extractOutcome{status: status, err: err}
 	}
 
-	stages.start("clone")
-	clone, release, err := s.cloneForExtract(ctx, d, req)
-	if err != nil {
-		// A malformed (as opposed to missing) SHA also lands here as a 502,
-		// because gitops validates internally and exports no predicate to ask
-		// first. Worth revisiting if it turns out to confuse callers.
-		return fail(http.StatusBadGateway, err)
-	}
-	defer release()
-
-	var warnings []string
-
 	// A bootstrap binary, used only to read each side's Mendix version.
-	// analyze-mpr is confirmed version-agnostic, which is what breaks the
-	// "need the version to pick a binary, need a binary to read the version"
-	// cycle. A failure here is a server misconfiguration (no binaries
-	// installed under MxRoot), not a bad request.
-	stages.start("prepare")
+	// show-version is confirmed version-agnostic (10.24.26 and 11.13.0 read
+	// the same .mpr identically, 2026-12-16), which is what breaks the "need
+	// the version to pick a binary, need a binary to read the version" cycle.
+	// A failure here is a server misconfiguration (no binaries installed
+	// under MxRoot), not a bad request. Picked BEFORE the clone, so the
+	// version check can run on head's .mpr before the slow checkouts.
 	boot, err := d.MxHighest(s.MxRoot)
 	if err != nil {
 		return fail(http.StatusInternalServerError,
@@ -406,6 +417,39 @@ func (s *Server) extractDiff(ctx context.Context, r *http.Request, d Deps, req e
 		return fail(http.StatusServiceUnavailable, err)
 	}
 
+	// checkHead is the early version check: it runs on head's lone .mpr,
+	// after the fetch and before either model checkout. It only refuses a
+	// version that is definitely not installed; anything it cannot tell is
+	// left to the full prepare below (degrade, don't fail).
+	checkHead := func(ctx context.Context, dir string) error {
+		_, info, err := d.PrepareMpr(ctx, boot, dir)
+		if err != nil {
+			log.Printf("http rid=%s early version check skipped: %v", requestRID(r), err)
+			return nil
+		}
+		if _, err := d.MxResolve(s.MxRoot, info.MendixVersion); err != nil {
+			return s.unsupportedVersion(d, info.MendixVersion, err)
+		}
+		return nil
+	}
+
+	stages.start("clone")
+	clone, release, err := s.cloneForExtract(ctx, d, req, stages, checkHead)
+	if err != nil {
+		var f *extractFailure
+		if errors.As(err, &f) && f.Code == codeUnsupportedMendixVersion {
+			return fail(http.StatusUnprocessableEntity, err)
+		}
+		// A malformed (as opposed to missing) SHA also lands here as a 502,
+		// because gitops validates internally and exports no predicate to ask
+		// first. Worth revisiting if it turns out to confuse callers.
+		return fail(http.StatusBadGateway, cloneFailure(err))
+	}
+	defer release()
+
+	var warnings []string
+
+	stages.start("prepare")
 	headMpr, headInfo, err := d.PrepareMpr(ctx, boot, clone.HeadDir)
 	if err != nil {
 		return fail(http.StatusInternalServerError, fmt.Errorf("prepare head .mpr: %w", err))
@@ -444,20 +488,29 @@ func (s *Server) extractDiff(ctx context.Context, r *http.Request, d Deps, req e
 	// Lease first, then resolve: a version removed in between is then either
 	// refused here or already gone from MxResolve, never half-used. One lease
 	// per version per run, so inUse counts runs.
+	//
+	// A lease refused because the version was removed (errVersionRemoved) is
+	// the same outcome as never installed: retrying will not bring it back.
+	// Correction, logged 2026-12-16: that path answered 503 "…; retry", which
+	// read as "extractor busy" to a caller and was wrong advice.
 	if headInfo.MendixVersion != boot.Version {
 		releaseBin, err := s.mxLeases.acquire(headInfo.MendixVersion)
 		defer releaseBin()
 		if err != nil {
-			return fail(http.StatusServiceUnavailable, err)
+			return fail(http.StatusUnprocessableEntity, s.unsupportedVersion(d, headInfo.MendixVersion, err))
 		}
 	}
 	bin, err := d.MxResolve(s.MxRoot, headInfo.MendixVersion)
 	if err != nil {
 		// manual §1.3: fail loudly, never substitute a nearby version.
-		return fail(http.StatusUnprocessableEntity,
-			fmt.Errorf("unsupportedMendixVersion %s under %s: %w",
-				headInfo.MendixVersion, describeMxRoot(s.MxRoot), err))
+		return fail(http.StatusUnprocessableEntity, s.unsupportedVersion(d, headInfo.MendixVersion, err))
 	}
+
+	// Logged here, not only on the success line: when a later stage fails,
+	// the versions involved are the first thing the reader needs (a real
+	// mx diff exit 129 on 2026-12-16 left them unknown).
+	log.Printf("http rid=%s extract versions base=%s head=%s mx=%s",
+		requestRID(r), baseInfo.MendixVersion, headInfo.MendixVersion, bin.Version)
 
 	stages.start("diff")
 	diff, err := d.Diff(ctx, bin, baseMpr, headMpr, filepath.Join(clone.WorkDir, "diff.json"))
@@ -552,9 +605,9 @@ func (s *Server) extractNaive(ctx context.Context, r *http.Request, d Deps, req 
 	}
 
 	stages.start("clone")
-	clone, release, err := s.cloneForExtract(ctx, d, req)
+	clone, release, err := s.cloneForExtract(ctx, d, req, stages, nil)
 	if err != nil {
-		return fail(err)
+		return fail(cloneFailure(err))
 	}
 	defer release()
 
@@ -612,20 +665,22 @@ func describeMxRoot(mxRoot string) string {
 // asVersionMigrationFailure returns a typed migration error if err carries mx's
 // unreadable-snapshot parse exception, or nil if it is some other failure.
 //
-// Both of mx diff's stderr-bearing error types are checked: the documented
+// Both of mx diff's output-bearing error types are checked: the documented
 // exit-129 case and the outside-the-table case, because this project has
-// already found this CLI family's exit codes unreliable once.
+// already found this CLI family's exit codes unreliable once. Output is
+// stdout and stderr together (since 2026-12-16; it was stderr only, while mx
+// writes its exception dumps to stdout), so the signature is found in either.
 func asVersionMigrationFailure(err error, mendixVersion string) error {
-	var stderr string
+	var output string
 	var failed *mx.ErrDiffFailed
 	var unexpected *mx.ErrUnexpectedExitCode
 	switch {
 	case errors.As(err, &failed):
-		stderr = failed.Stderr
+		output = failed.Output
 	case errors.As(err, &unexpected):
-		stderr = unexpected.Stderr
+		output = unexpected.Output
 	}
-	if mx.IsVersionMigrationFailure(stderr) {
+	if mx.IsVersionMigrationFailure(output) {
 		return &mx.ErrUnsupportedVersionMigrationCommit{MendixVersion: mendixVersion}
 	}
 	return nil

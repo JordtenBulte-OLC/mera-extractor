@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"strings"
 	"time"
 )
 
@@ -36,20 +37,20 @@ type DiffResult struct {
 // ErrUnsupportedMendixVersion: mx diff exited 4 — the .mpr is in a Mendix
 // version this mx build doesn't support.
 type ErrUnsupportedMendixVersion struct {
-	Stderr string
+	Output string // stdout then stderr, see mxOutput
 }
 
 func (e *ErrUnsupportedMendixVersion) Error() string {
-	return fmt.Sprintf("mx diff: unsupported Mendix version: %s", e.Stderr)
+	return fmt.Sprintf("mx diff: unsupported Mendix version: %s", e.Output)
 }
 
 // ErrDiffFailed: mx diff exited 129 — a generic diff error.
 type ErrDiffFailed struct {
-	Stderr string
+	Output string // stdout then stderr, see mxOutput
 }
 
 func (e *ErrDiffFailed) Error() string {
-	return fmt.Sprintf("mx diff: failed: %s", e.Stderr)
+	return fmt.Sprintf("mx diff: failed: %s", e.Output)
 }
 
 // ErrUnexpectedExitCode: mx diff exited with a code outside the documented
@@ -59,11 +60,11 @@ func (e *ErrDiffFailed) Error() string {
 // --help handling), so an unrecognized code is worth surfacing plainly.
 type ErrUnexpectedExitCode struct {
 	ExitCode int
-	Stderr   string
+	Output   string // stdout then stderr, see mxOutput
 }
 
 func (e *ErrUnexpectedExitCode) Error() string {
-	return fmt.Sprintf("mx diff: unexpected exit code %d: %s", e.ExitCode, e.Stderr)
+	return fmt.Sprintf("mx diff: unexpected exit code %d: %s", e.ExitCode, e.Output)
 }
 
 // Diff runs `mx diff basePath headPath outPath` and reads back the JSON it
@@ -82,12 +83,39 @@ func Diff(ctx context.Context, bin Binary, basePath, headPath, outPath string) (
 	case 2:
 		return readDiffResult(outPath, true)
 	case 4:
-		return DiffResult{}, &ErrUnsupportedMendixVersion{Stderr: res.Stderr}
+		return DiffResult{}, &ErrUnsupportedMendixVersion{Output: mxOutput(res)}
 	case 129:
-		return DiffResult{}, &ErrDiffFailed{Stderr: res.Stderr}
+		return DiffResult{}, &ErrDiffFailed{Output: mxOutput(res)}
 	default:
-		return DiffResult{}, &ErrUnexpectedExitCode{ExitCode: res.ExitCode, Stderr: res.Stderr}
+		return DiffResult{}, &ErrUnexpectedExitCode{ExitCode: res.ExitCode, Output: mxOutput(res)}
 	}
+}
+
+// mxOutputCap bounds what a failure carries into the log: a .NET exception
+// dump is a few KB, and its first lines (type and message) are what matter.
+const mxOutputCap = 8 << 10
+
+// mxOutput is a failed mx run's diagnostic text: stdout first, then stderr,
+// capped. Correction, logged 2026-12-16: the diff errors carried stderr
+// only, and a real `mx diff` exit 129 on a large app logged just
+// "mx diff: failed: " with nothing after it. mx writes its .NET error dump
+// to STDOUT (already known from show-version, see showversion.go), so the
+// reason was captured and then dropped.
+func mxOutput(res result) string {
+	out := strings.TrimSpace(string(stripBOM([]byte(res.Stdout))))
+	if e := strings.TrimSpace(res.Stderr); e != "" {
+		if out != "" {
+			out += "\n"
+		}
+		out += "stderr: " + e
+	}
+	if out == "" {
+		return "(no output on stdout or stderr)"
+	}
+	if len(out) > mxOutputCap {
+		out = out[:mxOutputCap] + fmt.Sprintf("… [%d more bytes]", len(out)-mxOutputCap)
+	}
+	return out
 }
 
 // diffFile mirrors mx diff's output JSON shape. NOT independently

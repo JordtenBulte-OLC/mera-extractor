@@ -91,8 +91,8 @@ func TestDiff_ExitCode4_UnsupportedVersion(t *testing.T) {
 	if !errors.As(err, &target) {
 		t.Fatalf("error type = %T, want *ErrUnsupportedMendixVersion", err)
 	}
-	if !strings.Contains(target.Stderr, "unsupported .mpr version") {
-		t.Errorf("Stderr = %q, missing expected text", target.Stderr)
+	if !strings.Contains(target.Output, "unsupported .mpr version") {
+		t.Errorf("Output = %q, missing expected text", target.Output)
 	}
 }
 
@@ -204,5 +204,31 @@ func TestDiff_HandlesUTF8BOM(t *testing.T) {
 	}
 	if len(res.UnitDifferences) != 1 {
 		t.Fatalf("len(UnitDifferences) = %d, want 1", len(res.UnitDifferences))
+	}
+}
+// mx writes its .NET error dump to STDOUT. A real exit 129 on 2026-12-16
+// logged "mx diff: failed: " and nothing else because only stderr was kept.
+func TestDiff_ExitCode129_CarriesStdout(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "mx")
+	script := "#!/bin/sh\necho 'System.OutOfMemoryException: boom'\necho 'warn' >&2\nexit 129\n"
+	if err := os.WriteFile(path, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	_, err := Diff(context.Background(), Binary{Version: "stub", Path: path}, "b.mpr", "h.mpr", filepath.Join(dir, "d.json"))
+	var target *ErrDiffFailed
+	if !errors.As(err, &target) {
+		t.Fatalf("err = %v, want *ErrDiffFailed", err)
+	}
+	if !strings.Contains(err.Error(), "System.OutOfMemoryException: boom") || !strings.Contains(err.Error(), "stderr: warn") {
+		t.Errorf("err = %q, want stdout's exception and stderr both", err)
+	}
+}
+
+func TestDiff_NoOutputSaysSo(t *testing.T) {
+	bin := writeDiffStubMx(t, "", "", 129)
+	_, err := Diff(context.Background(), bin, "b.mpr", "h.mpr", filepath.Join(t.TempDir(), "d.json"))
+	if err == nil || !strings.Contains(err.Error(), "(no output on stdout or stderr)") {
+		t.Errorf("err = %v, want it to say there was no output", err)
 	}
 }

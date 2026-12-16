@@ -136,6 +136,9 @@ func WithLogf(f func(string, ...any)) Option {
 // that dir. It returns an error only when the instance dir cannot be created
 // — without a writable workspace dir the process cannot do anything useful,
 // so main treats that as fatal.
+// TTL is how long a clone dir may sit idle before the janitor reclaims it.
+func (m *Manager) TTL() time.Duration { return m.ttl }
+
 func New(root string, opts ...Option) (*Manager, error) {
 	if root == "" {
 		return nil, errors.New("workspace: root is required")
